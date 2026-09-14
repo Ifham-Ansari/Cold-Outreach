@@ -1,0 +1,13 @@
+packages:
+  - backend
+  - frontend
+
+# Its postinstall only re-checks the native binary, which pnpm already installs
+# from the platform-specific optional dependency.
+allowBuilds:
+  unrs-resolver: false
+
+# Patched versions of packages pulled in by @nestjs/platform-express and exceljs.
+overrides:
+  multer: ^2.3.0
+  uuid: ^11.1.1
