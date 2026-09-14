@@ -1,3 +1,4 @@
+/// <reference types="multer" />
 import {
   BadRequestException,
   Controller,
@@ -20,10 +21,11 @@ import { WorkbookParseError } from './xlsx-parser.js';
 export class ContactsController {
   constructor(private readonly contacts: ContactsService) {}
 
+  /** Vercel rejects request bodies over 4.5 MB, which includes the multipart overhead. */
   @Post('upload')
   @UseInterceptors(
     FileInterceptor('file', {
-      limits: { fileSize: 15 * 1024 * 1024 },
+      limits: { fileSize: 4 * 1024 * 1024 },
       defParamCharset: 'utf8',
     }),
   )

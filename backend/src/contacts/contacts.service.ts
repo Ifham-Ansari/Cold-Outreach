@@ -1,14 +1,7 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-  type OnModuleInit,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { Filter, UpdateFilter } from 'mongodb';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import { deleteJsonFile, readJsonFile, writeJsonFile } from '../common/json-file.js';
-import { LISTS_DIR } from '../common/paths.js';
+import { collection, type Doc, withoutMongoId } from '../common/database.js';
 import { parseContactsWorkbook, type ParsedSheet } from './xlsx-parser.js';
 
 export type RowStatus = 'pending' | 'sent' | 'failed';
@@ -48,22 +41,17 @@ export interface PlannedRow {
 }
 
 @Injectable()
-export class ContactsService implements OnModuleInit {
-  private readonly lists = new Map<string, ContactList>();
-
-  async onModuleInit() {
-    await mkdir(LISTS_DIR, { recursive: true });
-    for (const name of await readdir(LISTS_DIR)) {
-      if (!name.endsWith('.json')) continue;
-      const list = await readJsonFile<ContactList | null>(join(LISTS_DIR, name), null);
-      if (list) this.lists.set(list.id, list);
-    }
+export class ContactsService {
+  private get lists() {
+    return collection<ContactList>('lists');
   }
 
   async importWorkbook(fileName: string, buffer: Buffer): Promise<ListSummary> {
     const parsed = await parseContactsWorkbook(buffer);
-    const list: ContactList = {
-      id: randomUUID(),
+    const id = randomUUID();
+    const list: Doc<ContactList> = {
+      _id: id,
+      id,
       fileName,
       sheetName: parsed.sheetName,
       uploadedAt: new Date().toISOString(),
@@ -76,25 +64,27 @@ export class ContactsService implements OnModuleInit {
         error: null,
       })),
     };
-    this.lists.set(list.id, list);
-    await this.persist(list);
+    await this.lists.insertOne(list);
     return summarize(list);
   }
 
-  summaries(): ListSummary[] {
-    return [...this.lists.values()]
-      .map(summarize)
-      .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  async summaries(): Promise<ListSummary[]> {
+    // Summaries only need each row's validity and status, not the contact details.
+    const lists = await this.lists
+      .find({}, { projection: { 'rows.valid': 1, 'rows.status': 1, id: 1, fileName: 1, sheetName: 1, uploadedAt: 1, headers: 1 } })
+      .sort({ uploadedAt: -1 })
+      .toArray();
+    return lists.map(summarize);
   }
 
-  get(id: string): ContactList {
-    const list = this.lists.get(id);
+  async get(id: string): Promise<ContactList> {
+    const list = await this.lists.findOne({ _id: id });
     if (!list) throw new NotFoundException('Contact list not found');
-    return list;
+    return withoutMongoId(list);
   }
 
-  page(id: string, page: number, pageSize: number) {
-    const list = this.get(id);
+  async page(id: string, page: number, pageSize: number) {
+    const list = await this.get(id);
     const totalPages = Math.max(1, Math.ceil(list.rows.length / pageSize));
     const current = Math.min(Math.max(1, page), totalPages);
     const start = (current - 1) * pageSize;
@@ -107,35 +97,8 @@ export class ContactsService implements OnModuleInit {
     };
   }
 
-  /**
-   * Decides, for each row in the range, whether it gets an email. Used both
-   * for the preview counts and by the campaign runner, so they always agree.
-   */
-  planRange(id: string, fromRow: number, toRow: number, skipAlreadySent: boolean): PlannedRow[] {
-    const list = this.get(id);
-    if (fromRow < 1 || toRow < fromRow) {
-      throw new BadRequestException('"From" row must be 1 or more and not after the "To" row.');
-    }
-    if (toRow > list.rows.length) {
-      throw new BadRequestException(`This list only has ${list.rows.length} rows.`);
-    }
-
-    const alreadySent = new Set(
-      skipAlreadySent ? list.rows.filter((r) => r.status === 'sent').map((r) => r.email) : [],
-    );
-    const inThisRange = new Set<string>();
-
-    return list.rows.slice(fromRow - 1, toRow).map((contact): PlannedRow => {
-      if (!contact.valid) return { contact, action: 'skip', reason: 'Invalid or missing email' };
-      if (alreadySent.has(contact.email)) return { contact, action: 'skip', reason: 'Already emailed' };
-      if (inThisRange.has(contact.email)) return { contact, action: 'skip', reason: 'Duplicate email in this range' };
-      inThisRange.add(contact.email);
-      return { contact, action: 'send', reason: null };
-    });
-  }
-
-  rangeStats(id: string, fromRow: number, toRow: number, skipAlreadySent: boolean) {
-    const plan = this.planRange(id, fromRow, toRow, skipAlreadySent);
+  async rangeStats(id: string, fromRow: number, toRow: number, skipAlreadySent: boolean) {
+    const plan = planRange(await this.get(id), fromRow, toRow, skipAlreadySent);
     const count = (reason: string) => plan.filter((p) => p.reason === reason).length;
     return {
       total: plan.length,
@@ -146,28 +109,52 @@ export class ContactsService implements OnModuleInit {
     };
   }
 
+  /** Updates one row in place, so concurrent campaigns on the same list never overwrite each other. */
   async updateRow(listId: string, row: number, patch: Partial<Pick<ContactRow, 'status' | 'lastAttemptAt' | 'error'>>) {
-    const list = this.get(listId);
-    const contact = list.rows[row - 1];
-    if (!contact) return;
-    Object.assign(contact, patch);
-    await this.persist(list);
+    const path = `rows.${row - 1}`;
+    const set = Object.fromEntries(Object.entries(patch).map(([key, value]) => [`${path}.${key}`, value]));
+    await this.lists.updateOne(
+      { _id: listId, [`${path}.row`]: row } as Filter<Doc<ContactList>>,
+      { $set: set } as UpdateFilter<Doc<ContactList>>,
+    );
   }
 
   async remove(id: string): Promise<void> {
-    this.get(id);
-    this.lists.delete(id);
-    await deleteJsonFile(join(LISTS_DIR, `${id}.json`));
-  }
-
-  private persist(list: ContactList) {
-    return writeJsonFile(join(LISTS_DIR, `${list.id}.json`), list);
+    const { deletedCount } = await this.lists.deleteOne({ _id: id });
+    if (!deletedCount) throw new NotFoundException('Contact list not found');
   }
 }
 
-function summarize({ rows, ...meta }: ContactList): ListSummary {
+/**
+ * Decides, for each row in the range, whether it gets an email. Used both
+ * for the preview counts and when a campaign starts, so they always agree.
+ */
+export function planRange(list: ContactList, fromRow: number, toRow: number, skipAlreadySent: boolean): PlannedRow[] {
+  if (fromRow < 1 || toRow < fromRow) {
+    throw new BadRequestException('"From" row must be 1 or more and not after the "To" row.');
+  }
+  if (toRow > list.rows.length) {
+    throw new BadRequestException(`This list only has ${list.rows.length} rows.`);
+  }
+
+  const alreadySent = new Set(
+    skipAlreadySent ? list.rows.filter((r) => r.status === 'sent').map((r) => r.email) : [],
+  );
+  const inThisRange = new Set<string>();
+
+  return list.rows.slice(fromRow - 1, toRow).map((contact): PlannedRow => {
+    if (!contact.valid) return { contact, action: 'skip', reason: 'Invalid or missing email' };
+    if (alreadySent.has(contact.email)) return { contact, action: 'skip', reason: 'Already emailed' };
+    if (inThisRange.has(contact.email)) return { contact, action: 'skip', reason: 'Duplicate email in this range' };
+    inThisRange.add(contact.email);
+    return { contact, action: 'send', reason: null };
+  });
+}
+
+function summarize({ rows, ...meta }: ContactList | Doc<ContactList>): ListSummary {
+  const { _id: _omit, ...rest } = meta as Doc<Omit<ContactList, 'rows'>>;
   return {
-    ...meta,
+    ...rest,
     total: rows.length,
     valid: rows.filter((r) => r.valid).length,
     sent: rows.filter((r) => r.status === 'sent').length,

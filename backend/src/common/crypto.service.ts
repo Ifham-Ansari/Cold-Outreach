@@ -41,6 +41,8 @@ export class CryptoService {
 }
 
 function loadOrCreateSecret(): string {
+  // Vercel's filesystem is read-only and not shared between instances.
+  if (process.env.VERCEL) throw new Error('ENCRYPTION_KEY is not set. Add it to the Vercel project environment variables.');
   const file = join(DATA_DIR, 'secret.key');
   if (existsSync(file)) return readFileSync(file, 'utf8').trim();
 

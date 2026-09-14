@@ -1,19 +1,12 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-  type OnModuleInit,
-} from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import { CryptoService } from '../common/crypto.service.js';
-import { readJsonFile, writeJsonFile } from '../common/json-file.js';
+import { collection, type Doc } from '../common/database.js';
 import {
   describeSmtpError,
   MailerService,
   type SmtpServer,
 } from '../common/mailer.service.js';
-import { DATA_DIR } from '../common/paths.js';
 import type { CreateAccountDto } from './dto/create-account.dto.js';
 import { PROVIDER_SERVERS, type Provider } from './smtp-presets.js';
 
@@ -31,29 +24,27 @@ export type PublicAccount = Omit<StoredAccount, 'passwordEnc'>;
 export type AccountWithPassword = PublicAccount & { password: string };
 
 @Injectable()
-export class AccountsService implements OnModuleInit {
-  private readonly file = join(DATA_DIR, 'accounts.json');
-  private accounts: StoredAccount[] = [];
-
+export class AccountsService {
   constructor(
     private readonly crypto: CryptoService,
     private readonly mailer: MailerService,
   ) {}
 
-  async onModuleInit() {
-    this.accounts = await readJsonFile<StoredAccount[]>(this.file, []);
+  private get accounts() {
+    return collection<StoredAccount>('accounts');
   }
 
-  list(): PublicAccount[] {
-    return this.accounts.map(toPublic);
+  async list(): Promise<PublicAccount[]> {
+    const accounts = await this.accounts.find().sort({ createdAt: 1 }).toArray();
+    return accounts.map(toPublic);
   }
 
-  get(id: string): PublicAccount {
-    return toPublic(this.find(id));
+  async get(id: string): Promise<PublicAccount> {
+    return toPublic(await this.find(id));
   }
 
-  getWithPassword(id: string): AccountWithPassword {
-    const account = this.find(id);
+  async getWithPassword(id: string): Promise<AccountWithPassword> {
+    const account = await this.find(id);
     return { ...toPublic(account), password: this.crypto.decrypt(account.passwordEnc) };
   }
 
@@ -71,9 +62,11 @@ export class AccountsService implements OnModuleInit {
     const server = await this.findWorkingServer(candidates, email, password);
 
     const now = new Date().toISOString();
-    const existing = this.accounts.find((a) => a.email === email);
-    const record: StoredAccount = {
-      id: existing?.id ?? randomUUID(),
+    const existing = await this.accounts.findOne({ email });
+    const id = existing?.id ?? randomUUID();
+    const record: Doc<StoredAccount> = {
+      _id: id,
+      id,
       provider: dto.provider,
       email,
       fromName: dto.fromName?.trim() ?? '',
@@ -82,16 +75,12 @@ export class AccountsService implements OnModuleInit {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
-
-    this.accounts = existing
-      ? this.accounts.map((a) => (a.id === existing.id ? record : a))
-      : [...this.accounts, record];
-    await writeJsonFile(this.file, this.accounts);
+    await this.accounts.replaceOne({ _id: id }, record, { upsert: true });
     return toPublic(record);
   }
 
   async verify(id: string): Promise<void> {
-    const account = this.getWithPassword(id);
+    const account = await this.getWithPassword(id);
     try {
       await this.mailer.verify(account);
     } catch (err) {
@@ -100,13 +89,12 @@ export class AccountsService implements OnModuleInit {
   }
 
   async remove(id: string): Promise<void> {
-    this.find(id);
-    this.accounts = this.accounts.filter((a) => a.id !== id);
-    await writeJsonFile(this.file, this.accounts);
+    const { deletedCount } = await this.accounts.deleteOne({ _id: id });
+    if (!deletedCount) throw new NotFoundException('Sender account not found');
   }
 
-  private find(id: string): StoredAccount {
-    const account = this.accounts.find((a) => a.id === id);
+  private async find(id: string): Promise<Doc<StoredAccount>> {
+    const account = await this.accounts.findOne({ _id: id });
     if (!account) throw new NotFoundException('Sender account not found');
     return account;
   }
@@ -137,6 +125,6 @@ function customServer(dto: CreateAccountDto): SmtpServer {
   return { host: dto.host!.trim(), port, secure: dto.secure ?? port === 465 };
 }
 
-function toPublic({ passwordEnc: _omit, ...account }: StoredAccount): PublicAccount {
+function toPublic({ _id: _omitId, passwordEnc: _omit, ...account }: Doc<StoredAccount>): PublicAccount {
   return account;
 }

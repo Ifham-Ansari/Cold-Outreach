@@ -7,7 +7,10 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.setGlobalPrefix('api');
   app.enableCors({
-    origin: (process.env.FRONTEND_URL ?? 'http://localhost:3000').split(','),
+    // "https://app.vercel.app/" and "https://app.vercel.app" must both match the browser's Origin.
+    origin: (process.env.FRONTEND_URL ?? 'http://localhost:3000')
+      .split(',')
+      .map((url) => url.trim().replace(/\/+$/, '')),
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 

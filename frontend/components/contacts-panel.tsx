@@ -2,11 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, type ContactRow, type ContactsPage, type ListSummary } from "@/lib/api";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatBytes, formatDateTime, formatNumber } from "@/lib/format";
 import { EMPTY_RANGE, parseRange, toRangeInput, type RangeInput } from "@/lib/range";
 import { Alert, Badge, Button, cx, Input, ProgressBar, Spinner, Step, useNotifications } from "./ui";
 
 const PAGE_SIZE = 100;
+/** Matches the backend limit; Vercel rejects request bodies over 4.5 MB. */
+const MAX_LIST_BYTES = 4 * 1024 * 1024;
 
 export function ContactsPanel({
   list,
@@ -74,6 +76,11 @@ export function ContactsPanel({
   }
 
   async function upload(file: File) {
+    if (file.size > MAX_LIST_BYTES) {
+      setError(`That file is ${formatBytes(file.size)}. Spreadsheets must be under 4 MB — split it into smaller files or delete unused columns.`);
+      if (fileInput.current) fileInput.current.value = "";
+      return;
+    }
     setError(null);
     setUploadProgress(0);
     try {

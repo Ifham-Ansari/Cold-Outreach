@@ -1,8 +1,8 @@
-import { Injectable, NotFoundException, type OnModuleInit } from '@nestjs/common';
-import { rm } from 'node:fs/promises';
-import { extname, join } from 'node:path';
-import { readJsonFile, writeJsonFile } from '../common/json-file.js';
-import { DATA_DIR, UPLOADS_DIR } from '../common/paths.js';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { del, get, head } from '@vercel/blob';
+import { randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
+import { collection, withoutMongoId } from '../common/database.js';
 
 export type AttachmentKind = 'document' | 'video';
 
@@ -10,10 +10,17 @@ export interface Attachment {
   id: string;
   kind: AttachmentKind;
   originalName: string;
-  storedName: string;
   mimeType: string;
   size: number;
   uploadedAt: string;
+  /** Private Vercel Blob URL; only readable with the store's token. */
+  url: string;
+}
+
+export interface AttachmentFile {
+  filename: string;
+  content: Buffer;
+  contentType: string;
 }
 
 export const ALLOWED_EXTENSIONS: Record<AttachmentKind, string[]> = {
@@ -34,48 +41,82 @@ export function attachmentKindFor(fileName: string): AttachmentKind | null {
   return null;
 }
 
+export function unsupportedTypeMessage() {
+  const allowed = [...ALLOWED_EXTENSIONS.document, ...ALLOWED_EXTENSIONS.video].join(', ');
+  return `Unsupported file type. Allowed: ${allowed}`;
+}
+
+/** A warm function instance sends many emails with the same file; download it once. */
+let downloaded: { url: string; content: Promise<Buffer> } | null = null;
+
 @Injectable()
-export class AttachmentsService implements OnModuleInit {
-  private readonly file = join(DATA_DIR, 'attachments.json');
-  private attachments: Attachment[] = [];
-
-  async onModuleInit() {
-    this.attachments = await readJsonFile<Attachment[]>(this.file, []);
+export class AttachmentsService {
+  private get attachments() {
+    return collection<Attachment>('attachments');
   }
 
-  list(): Attachment[] {
-    return [...this.attachments].sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+  async list(): Promise<Attachment[]> {
+    const attachments = await this.attachments.find().sort({ uploadedAt: -1 }).toArray();
+    return attachments.map(withoutMongoId);
   }
 
-  get(id: string): Attachment {
-    const attachment = this.attachments.find((a) => a.id === id);
+  async get(id: string): Promise<Attachment> {
+    const attachment = await this.attachments.findOne({ _id: id });
     if (!attachment) throw new NotFoundException('Attachment not found. Upload it again.');
-    return attachment;
+    return withoutMongoId(attachment);
   }
 
-  filePath(attachment: Attachment): string {
-    return join(UPLOADS_DIR, attachment.storedName);
-  }
+  /** Saves a file the browser has already uploaded to Vercel Blob. */
+  async register(url: string, originalName: string): Promise<Attachment> {
+    const kind = attachmentKindFor(originalName);
+    // head() only succeeds for blobs in this project's store.
+    const blob = await head(url).catch(() => {
+      throw new BadRequestException('The uploaded file could not be found. Upload it again.');
+    });
+    if (!kind || blob.size > MAX_ATTACHMENT_BYTES) {
+      await del(blob.url);
+      throw new BadRequestException(kind ? 'Attachments must be 18 MB or smaller.' : unsupportedTypeMessage());
+    }
 
-  async register(file: Express.Multer.File): Promise<Attachment> {
+    const id = randomUUID();
     const attachment: Attachment = {
-      id: file.filename.replace(/\.[^.]+$/, ''),
-      kind: attachmentKindFor(file.originalname)!,
-      originalName: file.originalname,
-      storedName: file.filename,
-      mimeType: file.mimetype,
-      size: file.size,
+      id,
+      kind,
+      originalName,
+      mimeType: blob.contentType,
+      size: blob.size,
       uploadedAt: new Date().toISOString(),
+      url: blob.url,
     };
-    this.attachments.push(attachment);
-    await writeJsonFile(this.file, this.attachments);
+    await this.attachments.insertOne({ _id: id, ...attachment });
     return attachment;
+  }
+
+  async file(attachment: Attachment): Promise<AttachmentFile> {
+    let entry = downloaded;
+    if (entry?.url !== attachment.url) {
+      const current = { url: attachment.url, content: download(attachment.url) };
+      current.content.catch(() => {
+        if (downloaded === current) downloaded = null;
+      });
+      downloaded = entry = current;
+    }
+    return {
+      filename: attachment.originalName,
+      content: await entry.content,
+      contentType: attachment.mimeType,
+    };
   }
 
   async remove(id: string): Promise<void> {
-    const attachment = this.get(id);
-    this.attachments = this.attachments.filter((a) => a.id !== id);
-    await writeJsonFile(this.file, this.attachments);
-    await rm(this.filePath(attachment), { force: true });
+    const attachment = await this.get(id);
+    await del(attachment.url);
+    await this.attachments.deleteOne({ _id: id });
   }
+}
+
+async function download(url: string): Promise<Buffer> {
+  const result = await get(url, { access: 'private' });
+  if (result?.statusCode !== 200) throw new Error('The attachment file is missing from storage. Upload it again.');
+  return Buffer.from(await new Response(result.stream).arrayBuffer());
 }

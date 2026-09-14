@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { Account, ListSummary } from "@/lib/api";
+import { signOut, type Account, type ListSummary } from "@/lib/api";
 import { loadDraft, saveDraft, type Draft } from "@/lib/draft";
 import { EMPTY_RANGE, parseRange } from "@/lib/range";
 import { ComposePanel } from "./compose-panel";
 import { ContactsPanel } from "./contacts-panel";
 import { SendPanel } from "./send-panel";
 import { SenderPanel } from "./sender-panel";
-import { NotificationsProvider } from "./ui";
+import { Button, NotificationsProvider } from "./ui";
 
 export default function Dashboard() {
   const [account, setAccount] = useState<Account | null>(null);
@@ -33,6 +33,9 @@ export default function Dashboard() {
             <h1 className="text-base font-semibold text-zinc-900">Cold Outreach</h1>
             <p className="text-xs text-zinc-500">Personalized emails with a video or document, sent from your own mailbox.</p>
           </div>
+          <Button size="sm" onClick={signOut} className="ml-auto">
+            Sign out
+          </Button>
         </div>
       </header>
 

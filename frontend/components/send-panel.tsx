@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorText, type Account, type Campaign, type CampaignStatus, type ListSummary, type RangeStats } from "@/lib/api";
+import { api, ApiError, errorText, type Account, type Campaign, type CampaignStatus, type ListSummary, type RangeStats } from "@/lib/api";
 import type { Draft } from "@/lib/draft";
 import { formatBytes, formatDateTime, formatDuration, formatNumber } from "@/lib/format";
 import type { RowRange } from "@/lib/range";
@@ -42,6 +42,8 @@ export function SendPanel({
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const lastAttempts = useRef(0);
+  const driving = useRef(new Set<string>());
+  const mounted = useRef(true);
 
   const statsKey = list && range ? `${list.id}:${range.from}:${range.to}:${draft.skipAlreadySent}:${rowsVersion}` : null;
   const currentStats = stats && stats.key === statsKey ? stats : null;
@@ -99,6 +101,37 @@ export function SendPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
 
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // Every running campaign is sent from this page, a few minutes per request (see driveCampaign).
+  const runningIds = campaigns
+    .filter((c) => c.status === "running")
+    .map((c) => c.id)
+    .join(",");
+  useEffect(() => {
+    for (const id of runningIds ? runningIds.split(",") : []) {
+      if (driving.current.has(id)) continue;
+      driving.current.add(id);
+      void driveCampaign(
+        id,
+        (campaign) => {
+          setCampaigns((list) => list.map((c) => (c.id === campaign.id ? { ...campaign, log: undefined } : c)));
+          if (campaign.status !== "running") {
+            setActive((current) => (current?.id === campaign.id ? campaign : current));
+            onRowsChanged();
+          }
+        },
+        () => mounted.current,
+      ).finally(() => driving.current.delete(id));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runningIds]);
+
   const attachment = draft.attachmentChoice === "none" ? null : draft.attachment;
   const busySender = account && campaigns.find((c) => c.status === "running" && c.accountId === account.id);
   const toSend = currentStats?.value?.toSend ?? null;
@@ -128,7 +161,7 @@ export function SendPanel({
     const count = toSend ?? range.to - range.from + 1;
     if (!(await confirm({
       title: `Send ${formatNumber(count)} emails?`,
-      description: `Send from ${account.email} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time.`,
+      description: `Send from ${account.email} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time. Keep this page open until it finishes.`,
       confirmLabel: "Start sending",
       tone: "primary",
     }))) return;
@@ -336,7 +369,7 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
         <span className="text-sm text-zinc-700">
           Rows {campaign.fromRow}–{campaign.toRow} · {campaign.listName} · from {campaign.accountEmail}
         </span>
-        {running && (
+        {running && !campaign.cancelRequested && (
           <Button size="sm" variant="danger" className="ml-auto" onClick={onCancel}>
             Cancel
           </Button>
@@ -360,7 +393,9 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
         </span>
         {running && (
           <span className="ml-auto text-indigo-700">
-            {secondsToNext !== null
+            {campaign.cancelRequested
+              ? "Stopping…"
+              : secondsToNext !== null
               ? `Next email in ${formatDuration(secondsToNext)}`
               : campaign.currentRow
                 ? `Sending row ${campaign.currentRow}…`
@@ -368,6 +403,12 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
           </span>
         )}
       </div>
+
+      {running && (
+        <Alert tone="info">
+          Keep this page open while sending — it starts each batch of emails. If you close it, sending pauses and picks up where it left off when you open the page again.
+        </Alert>
+      )}
 
       {campaign.error && <Alert tone={campaign.status === "interrupted" ? "warning" : "danger"}>{campaign.error}</Alert>}
 
@@ -405,4 +446,26 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
       )}
     </div>
   );
+}
+
+/**
+ * Vercel stops a request after 5 minutes, so the backend sends a campaign in
+ * runs of about 3 minutes. This keeps calling the next run until the campaign
+ * finishes. The backend saves its place after every email and never lets two
+ * runs send the same campaign, so retrying after an error is always safe.
+ */
+async function driveCampaign(id: string, onUpdate: (campaign: Campaign) => void, isActive: () => boolean) {
+  while (isActive()) {
+    let waitMs = 5000;
+    try {
+      const { campaign, retryAfterMs } = await api.campaigns.run(id);
+      onUpdate(campaign);
+      if (campaign.status !== "running") return;
+      waitMs = retryAfterMs;
+    } catch (err) {
+      // Not found, signed out, etc. Timeouts, 5xx and network errors are retried.
+      if (err instanceof ApiError && [400, 401, 403, 404].includes(err.status)) return;
+    }
+    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
 }

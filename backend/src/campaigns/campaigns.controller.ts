@@ -11,7 +11,7 @@ export class CampaignsController {
     return this.campaigns.list();
   }
 
-  /** Starts sending in the background; poll GET /campaigns/:id for progress. */
+  /** Creates the campaign; the dashboard then calls POST /campaigns/:id/run until it finishes. */
   @Post()
   start(@Body() dto: CreateCampaignDto) {
     return this.campaigns.start(dto);
@@ -25,6 +25,12 @@ export class CampaignsController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.campaigns.get(id);
+  }
+
+  /** Sends emails for up to 3 minutes, then returns so the request stays under Vercel's 5-minute limit. */
+  @Post(':id/run')
+  run(@Param('id') id: string) {
+    return this.campaigns.run(id);
   }
 
   @Post(':id/cancel')

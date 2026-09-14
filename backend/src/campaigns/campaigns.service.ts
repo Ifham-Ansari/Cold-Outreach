@@ -3,20 +3,19 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
-  type OnModuleInit,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { SendMailOptions, Transporter } from 'nodemailer';
 import { AccountsService, type AccountWithPassword } from '../accounts/accounts.service.js';
-import { type Attachment, AttachmentsService } from '../attachments/attachments.service.js';
-import { readJsonFile, writeJsonFile } from '../common/json-file.js';
+import { type AttachmentFile, AttachmentsService } from '../attachments/attachments.service.js';
+import { collection, type Doc, withoutMongoId } from '../common/database.js';
 import { describeSmtpError, isFatalSmtpError, MailerService } from '../common/mailer.service.js';
-import { DATA_DIR } from '../common/paths.js';
-import { type ContactRow, ContactsService, type PlannedRow } from '../contacts/contacts.service.js';
+import { type ContactRow, ContactsService, planRange } from '../contacts/contacts.service.js';
 import type { CreateCampaignDto, TestEmailDto } from './dto/create-campaign.dto.js';
 import { renderTemplate, type TemplateContact, textToHtml } from './template.js';
 
+/** `interrupted` only appears on campaigns imported from the old file-based version. */
 export type CampaignStatus = 'running' | 'completed' | 'cancelled' | 'stopped' | 'interrupted';
 
 export interface CampaignLogEntry {
@@ -43,6 +42,7 @@ export interface Campaign {
   delaySeconds: number;
   skipAlreadySent: boolean;
   status: CampaignStatus;
+  cancelRequested: boolean;
   total: number;
   toSend: number;
   sent: number;
@@ -56,17 +56,42 @@ export interface Campaign {
   log: CampaignLogEntry[];
 }
 
+interface StoredCampaign extends Campaign {
+  /** Every row of the range in order, with the reason it is skipped (decided when the campaign starts). */
+  queue: { row: number; skipReason: string | null }[];
+  /** Index into `queue` of the next row to process. */
+  position: number;
+  consecutiveFailures: number;
+  /** Set while a request is sending this campaign, so two requests never send it at once. */
+  leaseUntil: string | null;
+}
+
+export interface RunResult {
+  campaign: Campaign;
+  /** How long the browser waits before calling run again. */
+  retryAfterMs: number;
+}
+
+/*
+ * Vercel Functions on the Hobby plan are stopped after 300 seconds, but a
+ * campaign of 50 emails with a 6-second pause takes 6–8 minutes. So the
+ * campaign is sent in runs: the browser calls POST /campaigns/:id/run, which
+ * sends emails for at most WORK_BUDGET_MS, saves its place after every email,
+ * and returns. The browser then calls it again until the campaign finishes.
+ *
+ * Worst case for one run: 180 s budget + one 90 s send + database writes < 300 s.
+ */
+const WORK_BUDGET_MS = 180_000;
+const SEND_TIMEOUT_MS = 90_000;
+/** Longer than the 300 s platform limit, so a run that was killed frees the campaign soon after. */
+const LEASE_MS = 320_000;
+const BUSY_RETRY_MS = 10_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const LOG_ENTRIES_RETURNED = 200;
+const HIDDEN_FIELDS = { queue: 0, position: 0, consecutiveFailures: 0, leaseUntil: 0 } as const;
 
 @Injectable()
-export class CampaignsService implements OnModuleInit {
-  private readonly file = join(DATA_DIR, 'campaigns.json');
-  private campaigns: Campaign[] = [];
-  private readonly cancelRequested = new Set<string>();
-  private readonly wakeSleeper = new Map<string, () => void>();
-  private saveTimer: NodeJS.Timeout | null = null;
-
+export class CampaignsService {
   constructor(
     private readonly accounts: AccountsService,
     private readonly contacts: ContactsService,
@@ -74,43 +99,40 @@ export class CampaignsService implements OnModuleInit {
     private readonly mailer: MailerService,
   ) {}
 
-  async onModuleInit() {
-    this.campaigns = await readJsonFile<Campaign[]>(this.file, []);
-    const orphaned = this.campaigns.filter((c) => c.status === 'running');
-    for (const campaign of orphaned) {
-      campaign.status = 'interrupted';
-      campaign.currentRow = null;
-      campaign.nextSendAt = null;
-      campaign.finishedAt ??= new Date().toISOString();
-      campaign.error =
-        'The server stopped while this campaign was running. Start it again with the same rows — rows already emailed are skipped.';
-    }
-    if (orphaned.length) await this.save();
+  private get campaigns() {
+    return collection<StoredCampaign>('campaigns');
   }
 
-  list(): Omit<Campaign, 'log'>[] {
-    return [...this.campaigns]
-      .reverse()
-      .map(({ log: _log, ...campaign }) => campaign);
+  async list(): Promise<Omit<Campaign, 'log'>[]> {
+    const campaigns = await this.campaigns
+      .find({}, { projection: { ...HIDDEN_FIELDS, log: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray();
+    return campaigns.map(withoutMongoId);
   }
 
-  get(id: string): Campaign {
-    const campaign = this.find(id);
-    return { ...campaign, log: campaign.log.slice(-LOG_ENTRIES_RETURNED) };
+  async get(id: string): Promise<Campaign> {
+    const campaign = await this.campaigns.findOne(
+      { _id: id },
+      { projection: { ...HIDDEN_FIELDS, log: { $slice: -LOG_ENTRIES_RETURNED } } },
+    );
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    return withoutMongoId(campaign);
   }
 
-  start(dto: CreateCampaignDto): Campaign {
-    const account = this.accounts.get(dto.accountId);
-    const list = this.contacts.get(dto.listId);
-    const attachment = dto.attachmentId ? this.attachments.get(dto.attachmentId) : null;
+  async start(dto: CreateCampaignDto): Promise<Campaign> {
+    const account = await this.accounts.get(dto.accountId);
+    const list = await this.contacts.get(dto.listId);
+    const attachment = dto.attachmentId ? await this.attachments.get(dto.attachmentId) : null;
 
-    if (this.campaigns.some((c) => c.status === 'running' && c.accountId === account.id)) {
+    if (await this.campaigns.findOne({ status: 'running', accountId: account.id }, { projection: { _id: 1 } })) {
       throw new ConflictException(
         `${account.email} is already sending a campaign. Wait for it to finish or cancel it first.`,
       );
     }
 
-    const plan = this.contacts.planRange(list.id, dto.fromRow, dto.toRow, dto.skipAlreadySent);
+    const plan = planRange(list, dto.fromRow, dto.toRow, dto.skipAlreadySent);
     const toSend = plan.filter((p) => p.action === 'send').length;
     if (toSend === 0) {
       throw new BadRequestException(
@@ -118,8 +140,10 @@ export class CampaignsService implements OnModuleInit {
       );
     }
 
-    const campaign: Campaign = {
-      id: randomUUID(),
+    const id = randomUUID();
+    await this.campaigns.insertOne({
+      _id: id,
+      id,
       accountId: account.id,
       accountEmail: account.email,
       listId: list.id,
@@ -133,6 +157,7 @@ export class CampaignsService implements OnModuleInit {
       delaySeconds: dto.delaySeconds,
       skipAlreadySent: dto.skipAlreadySent,
       status: 'running',
+      cancelRequested: false,
       total: plan.length,
       toSend,
       sent: 0,
@@ -144,25 +169,66 @@ export class CampaignsService implements OnModuleInit {
       createdAt: new Date().toISOString(),
       finishedAt: null,
       log: [],
-    };
-    this.campaigns.push(campaign);
-    void this.run(campaign, plan);
-    return this.get(campaign.id);
+      queue: plan.map((p) => ({ row: p.contact.row, skipReason: p.reason })),
+      position: 0,
+      consecutiveFailures: 0,
+      leaseUntil: null,
+    });
+    return this.get(id);
   }
 
-  cancel(id: string): Campaign {
-    const campaign = this.find(id);
-    if (campaign.status !== 'running') {
+  /** Sends the next emails of a running campaign for up to WORK_BUDGET_MS. */
+  async run(id: string): Promise<RunResult> {
+    const startedAt = Date.now();
+    const current = await this.find(id);
+    if (current.status !== 'running') return { campaign: await this.get(id), retryAfterMs: 0 };
+    if (isLeased(current, startedAt)) return { campaign: await this.get(id), retryAfterMs: BUSY_RETRY_MS };
+
+    const leaseUntil = new Date(startedAt + LEASE_MS).toISOString();
+    const campaign = await this.campaigns.findOneAndUpdate(
+      { _id: id, status: 'running', leaseUntil: current.leaseUntil },
+      { $set: { leaseUntil } },
+      { returnDocument: 'after' },
+    );
+    // Another request claimed it between the read and the update.
+    if (!campaign) return { campaign: await this.get(id), retryAfterMs: BUSY_RETRY_MS };
+
+    try {
+      await this.sendBatch(campaign, startedAt + WORK_BUDGET_MS);
+    } finally {
+      await this.campaigns.updateOne({ _id: id, leaseUntil }, { $set: { leaseUntil: null, currentRow: null } });
+    }
+
+    const after = await this.get(id);
+    const untilNextSend = after.nextSendAt ? Date.parse(after.nextSendAt) - Date.now() : 0;
+    // Long pauses are mostly waited out in the browser; the next run waits out the rest.
+    const retryAfterMs = after.status === 'running' ? Math.max(0, untilNextSend - WORK_BUDGET_MS / 2) : 0;
+    return { campaign: after, retryAfterMs };
+  }
+
+  async cancel(id: string): Promise<Campaign> {
+    const { matchedCount } = await this.campaigns.updateOne(
+      { _id: id, status: 'running' },
+      { $set: { cancelRequested: true } },
+    );
+    if (!matchedCount) {
+      await this.find(id);
       throw new BadRequestException('This campaign is not running.');
     }
-    this.cancelRequested.add(id);
-    this.wakeSleeper.get(id)?.();
+    // A run in progress stops before its next email. If nothing is sending
+    // right now (for example the page was closed), finish the campaign here.
+    const campaign = await this.find(id);
+    if (!isLeased(campaign, Date.now())) {
+      await this.finish(campaign, 'cancelled', null, { leaseUntil: campaign.leaseUntil });
+    }
     return this.get(id);
   }
 
   async sendTest(dto: TestEmailDto) {
-    const account = this.accounts.getWithPassword(dto.accountId);
-    const attachment = dto.attachmentId ? this.attachments.get(dto.attachmentId) : null;
+    const account = await this.accounts.getWithPassword(dto.accountId);
+    const attachment = dto.attachmentId
+      ? await this.attachments.file(await this.attachments.get(dto.attachmentId))
+      : null;
     const sample: TemplateContact = {
       businessName: 'Sample Business',
       location: 'Sample City',
@@ -171,8 +237,9 @@ export class CampaignsService implements OnModuleInit {
 
     const transporter = this.mailer.createTransport(account);
     try {
-      const info = await transporter.sendMail(
-        this.buildMessage(account, sample, dto.subject, dto.body, attachment),
+      const info = await withTimeout(
+        transporter.sendMail(this.buildMessage(account, sample, dto.subject, dto.body, attachment)),
+        SEND_TIMEOUT_MS,
       );
       return { ok: true, messageId: info.messageId as string };
     } catch (err) {
@@ -182,78 +249,138 @@ export class CampaignsService implements OnModuleInit {
     }
   }
 
-  private async run(campaign: Campaign, plan: PlannedRow[]) {
+  private async sendBatch(campaign: Doc<StoredCampaign>, deadline: number) {
+    if (campaign.cancelRequested) return this.finish(campaign, 'cancelled');
+
     let transporter: Transporter | null = null;
-    let consecutiveFailures = 0;
-    let attempted = false;
-
     try {
-      const account = this.accounts.getWithPassword(campaign.accountId);
-      const attachment = campaign.attachmentId ? this.attachments.get(campaign.attachmentId) : null;
-      transporter = this.mailer.createTransport(account);
+      const account = await this.accounts.getWithPassword(campaign.accountId);
+      const list = await this.contacts.get(campaign.listId);
+      const attachment = campaign.attachmentId
+        ? await this.attachments.file(await this.attachments.get(campaign.attachmentId))
+        : null;
 
-      for (const step of plan) {
-        if (this.cancelRequested.has(campaign.id)) break;
-        const contact = step.contact;
-
-        if (step.action === 'skip' || (campaign.skipAlreadySent && contact.status === 'sent')) {
-          this.record(campaign, contact, 'skipped', step.reason ?? 'Already emailed');
+      while (campaign.position < campaign.queue.length) {
+        const { row, skipReason } = campaign.queue[campaign.position];
+        const contact = list.rows[row - 1];
+        const reason =
+          skipReason ?? (campaign.skipAlreadySent && contact.status === 'sent' ? 'Already emailed' : null);
+        if (reason) {
+          await this.record(campaign, contact, 'skipped', reason);
           continue;
         }
 
-        if (attempted) {
-          await this.pause(campaign);
-          if (this.cancelRequested.has(campaign.id)) break;
-        }
-        attempted = true;
-        campaign.currentRow = contact.row;
+        const waitMs = campaign.nextSendAt ? Math.max(0, Date.parse(campaign.nextSendAt) - Date.now()) : 0;
+        if (Date.now() + waitMs > deadline) return;
+        await sleep(waitMs);
+
+        const latest = await this.campaigns.findOne({ _id: campaign.id }, { projection: { cancelRequested: 1 } });
+        if (latest?.cancelRequested) return this.finish(campaign, 'cancelled');
+
+        await this.campaigns.updateOne({ _id: campaign.id }, { $set: { currentRow: row, nextSendAt: null } });
+        transporter ??= this.mailer.createTransport(account);
 
         try {
-          await transporter.sendMail(
-            this.buildMessage(account, contact, campaign.subject, campaign.body, attachment),
+          await withTimeout(
+            transporter.sendMail(this.buildMessage(account, contact, campaign.subject, campaign.body, attachment)),
+            SEND_TIMEOUT_MS,
           );
-          consecutiveFailures = 0;
-          await this.contacts.updateRow(campaign.listId, contact.row, {
+          await this.contacts.updateRow(campaign.listId, row, {
             status: 'sent',
             lastAttemptAt: new Date().toISOString(),
             error: null,
           });
-          this.record(campaign, contact, 'sent', null);
+          contact.status = 'sent';
+          await this.record(campaign, contact, 'sent', null, {
+            consecutiveFailures: 0,
+            nextSendAt: nextSendAt(campaign.delaySeconds),
+          });
         } catch (err) {
-          consecutiveFailures++;
+          if (err instanceof SendTimeoutError) {
+            // Abort the stuck connection; the next email opens a new one.
+            transporter.close();
+            transporter = null;
+          }
           const message = describeSmtpError(err);
-          await this.contacts.updateRow(campaign.listId, contact.row, {
+          await this.contacts.updateRow(campaign.listId, row, {
             status: contact.status === 'sent' ? 'sent' : 'failed',
             lastAttemptAt: new Date().toISOString(),
             error: message,
           });
-          this.record(campaign, contact, 'failed', message);
+          const failures = campaign.consecutiveFailures + 1;
+          await this.record(campaign, contact, 'failed', message, {
+            consecutiveFailures: failures,
+            nextSendAt: nextSendAt(campaign.delaySeconds),
+          });
 
           const fatal = isFatalSmtpError(err);
-          if (fatal || consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            campaign.status = 'stopped';
-            campaign.error = fatal
-              ? `Stopped: ${message}`
-              : `Stopped after ${consecutiveFailures} failed emails in a row. Last error: ${message}`;
-            break;
+          if (fatal || failures >= MAX_CONSECUTIVE_FAILURES) {
+            return this.finish(
+              campaign,
+              'stopped',
+              fatal
+                ? `Stopped: ${message}`
+                : `Stopped after ${failures} failed emails in a row. Last error: ${message}`,
+            );
           }
         }
       }
 
-      if (campaign.status === 'running') {
-        campaign.status = this.cancelRequested.has(campaign.id) ? 'cancelled' : 'completed';
-      }
+      await this.finish(campaign, 'completed');
     } catch (err) {
-      campaign.status = 'stopped';
-      campaign.error = `Stopped: ${(err as Error).message}`;
+      await this.finish(campaign, 'stopped', `Stopped: ${(err as Error).message}`);
     } finally {
       transporter?.close();
-      this.cancelRequested.delete(campaign.id);
-      campaign.currentRow = null;
-      campaign.nextSendAt = null;
-      campaign.finishedAt = new Date().toISOString();
-      await this.save();
     }
+  }
+
+  /** Saves one processed row and moves the campaign to the next one. */
+  private async record(
+    campaign: StoredCampaign,
+    contact: ContactRow,
+    result: CampaignLogEntry['result'],
+    message: string | null,
+    changes: Partial<Pick<StoredCampaign, 'consecutiveFailures' | 'nextSendAt'>> = {},
+  ) {
+    const counter = result === 'sent' ? 'sent' : result === 'failed' ? 'failed' : 'skipped';
+    campaign[counter]++;
+    campaign.position++;
+    Object.assign(campaign, changes);
+    const entry: CampaignLogEntry = {
+      row: contact.row,
+      email: contact.email,
+      businessName: contact.businessName,
+      result,
+      message,
+      at: new Date().toISOString(),
+    };
+    await this.campaigns.updateOne(
+      { _id: campaign.id },
+      {
+        $set: { position: campaign.position, [counter]: campaign[counter], ...changes },
+        $push: { log: entry },
+      },
+    );
+  }
+
+  private async finish(
+    campaign: StoredCampaign,
+    status: CampaignStatus,
+    error: string | null = null,
+    condition: Partial<Pick<StoredCampaign, 'leaseUntil'>> = {},
+  ) {
+    await this.campaigns.updateOne(
+      { _id: campaign.id, status: 'running', ...condition },
+      {
+        $set: {
+          status,
+          error,
+          currentRow: null,
+          nextSendAt: null,
+          finishedAt: new Date().toISOString(),
+        },
+      },
+    );
   }
 
   private buildMessage(
@@ -261,7 +388,7 @@ export class CampaignsService implements OnModuleInit {
     contact: TemplateContact,
     subject: string,
     body: string,
-    attachment: Attachment | null,
+    attachment: AttachmentFile | null,
   ): SendMailOptions {
     const text = renderTemplate(body, contact);
     return {
@@ -270,67 +397,38 @@ export class CampaignsService implements OnModuleInit {
       subject: renderTemplate(subject, contact).replace(/\s*\r?\n\s*/g, ' ').trim(),
       text,
       html: textToHtml(text),
-      attachments: attachment
-        ? [
-            {
-              filename: attachment.originalName,
-              path: this.attachments.filePath(attachment),
-              contentType: attachment.mimeType,
-            },
-          ]
-        : [],
+      attachments: attachment ? [attachment] : [],
     };
   }
 
-  /** Waits the configured delay ±20% (so sends aren't perfectly regular); cancel wakes it early. */
-  private pause(campaign: Campaign): Promise<void> {
-    const ms = campaign.delaySeconds * 1000 * (0.8 + Math.random() * 0.4);
-    campaign.nextSendAt = new Date(Date.now() + ms).toISOString();
-    return new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(timer);
-        this.wakeSleeper.delete(campaign.id);
-        campaign.nextSendAt = null;
-        resolve();
-      };
-      const timer = setTimeout(done, ms);
-      this.wakeSleeper.set(campaign.id, done);
-    });
-  }
-
-  private record(
-    campaign: Campaign,
-    contact: ContactRow,
-    result: CampaignLogEntry['result'],
-    message: string | null,
-  ) {
-    campaign[result === 'sent' ? 'sent' : result === 'failed' ? 'failed' : 'skipped']++;
-    campaign.log.push({
-      row: contact.row,
-      email: contact.email,
-      businessName: contact.businessName,
-      result,
-      message,
-      at: new Date().toISOString(),
-    });
-    this.scheduleSave();
-  }
-
-  private find(id: string): Campaign {
-    const campaign = this.campaigns.find((c) => c.id === id);
+  private async find(id: string): Promise<Doc<StoredCampaign>> {
+    const campaign = await this.campaigns.findOne({ _id: id });
     if (!campaign) throw new NotFoundException('Campaign not found');
     return campaign;
   }
+}
 
-  private scheduleSave() {
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      void this.save();
-    }, 1000);
-  }
+function isLeased(campaign: StoredCampaign, now: number) {
+  return campaign.leaseUntil !== null && Date.parse(campaign.leaseUntil) > now;
+}
 
-  private save() {
-    return writeJsonFile(this.file, this.campaigns);
+/** The configured delay ±20%, so sends aren't perfectly regular. */
+function nextSendAt(delaySeconds: number) {
+  const ms = delaySeconds * 1000 * (0.8 + Math.random() * 0.4);
+  return new Date(Date.now() + ms).toISOString();
+}
+
+class SendTimeoutError extends Error {}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  const controller = new AbortController();
+  const timeout = sleep(ms, undefined, { signal: controller.signal }).then(() => {
+    throw new SendTimeoutError(`The mail server took longer than ${ms / 1000} seconds to accept this email.`);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    controller.abort();
+    timeout.catch(() => undefined);
   }
 }

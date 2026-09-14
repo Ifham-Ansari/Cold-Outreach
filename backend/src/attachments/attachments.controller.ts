@@ -1,25 +1,30 @@
 import {
   BadRequestException,
+  Body,
   Controller,
   Delete,
   Get,
   Param,
   Post,
-  UploadedFile,
-  UseInterceptors,
+  Req,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import multer from 'multer';
-import { randomUUID } from 'node:crypto';
-import { extname } from 'node:path';
-import { UPLOADS_DIR } from '../common/paths.js';
+import { handleUpload, type HandleUploadBody } from '@vercel/blob/client';
+import type { Request } from 'express';
+import { RegisterAttachmentDto } from './dto/register-attachment.dto.js';
 import {
-  ALLOWED_EXTENSIONS,
   attachmentKindFor,
   AttachmentsService,
   MAX_ATTACHMENT_BYTES,
+  unsupportedTypeMessage,
 } from './attachments.service.js';
 
+/**
+ * Attachments are uploaded by the browser straight to Vercel Blob, because
+ * Vercel Functions only accept request bodies up to 4.5 MB:
+ * 1. `@vercel/blob/client` asks POST /attachments/upload-token for a short-lived token.
+ * 2. The browser uploads the file to Blob with that token.
+ * 3. The browser saves it here with POST /attachments.
+ */
 @Controller('attachments')
 export class AttachmentsController {
   constructor(private readonly attachments: AttachmentsService) {}
@@ -29,26 +34,21 @@ export class AttachmentsController {
     return this.attachments.list();
   }
 
-  @Post()
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: multer.diskStorage({
-        destination: UPLOADS_DIR,
-        filename: (_req, file, cb) =>
-          cb(null, `${randomUUID()}${extname(file.originalname).toLowerCase()}`),
-      }),
-      limits: { fileSize: MAX_ATTACHMENT_BYTES },
-      defParamCharset: 'utf8',
-      fileFilter: (_req, file, cb) => {
-        if (attachmentKindFor(file.originalname)) return cb(null, true);
-        const allowed = [...ALLOWED_EXTENSIONS.document, ...ALLOWED_EXTENSIONS.video].join(', ');
-        cb(new BadRequestException(`Unsupported file type. Allowed: ${allowed}`), false);
+  @Post('upload-token')
+  uploadToken(@Req() request: Request, @Body() body: HandleUploadBody) {
+    return handleUpload({
+      body,
+      request,
+      onBeforeGenerateToken: async (pathname) => {
+        if (!attachmentKindFor(pathname)) throw new BadRequestException(unsupportedTypeMessage());
+        return { maximumSizeInBytes: MAX_ATTACHMENT_BYTES, addRandomSuffix: true };
       },
-    }),
-  )
-  upload(@UploadedFile() file?: Express.Multer.File) {
-    if (!file) throw new BadRequestException('Choose a file to upload.');
-    return this.attachments.register(file);
+    });
+  }
+
+  @Post()
+  register(@Body() dto: RegisterAttachmentDto) {
+    return this.attachments.register(dto.url, dto.originalName);
   }
 
   @Delete(':id')

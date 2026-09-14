@@ -3,7 +3,7 @@
 import { FormEvent, useState } from "react";
 import { api, errorText, setAccessToken } from "@/lib/api";
 
-export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
+export function Login() {
   const [username, setUsername] = useState("ifham ansari");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -15,11 +15,9 @@ export function Login({ onAuthenticated }: { onAuthenticated: () => void }) {
     setError(null);
     try {
       const { token } = await api.auth.login(username, password);
-      setAccessToken(token);
-      onAuthenticated();
+      setAccessToken(token); // DashboardLoader is subscribed and swaps in the dashboard.
     } catch (err) {
       setError(errorText(err));
-    } finally {
       setSubmitting(false);
     }
   }
