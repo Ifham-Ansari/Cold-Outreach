@@ -147,10 +147,17 @@ export class ApiError extends Error {
 const TOKEN_KEY = "cold-outreach-token";
 const authListeners = new Set<() => void>();
 
+// The token lives in sessionStorage, which the browser clears when the tab is
+// closed, so closing the page signs the user out. A reload keeps the session.
+if (typeof window !== "undefined") {
+  // Earlier versions kept the token in localStorage, where it survived closing the browser.
+  window.localStorage.removeItem(TOKEN_KEY);
+}
+
 export function setAccessToken(token: string | null) {
   if (typeof window === "undefined") return;
-  if (token) window.localStorage.setItem(TOKEN_KEY, token);
-  else window.localStorage.removeItem(TOKEN_KEY);
+  if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
+  else window.sessionStorage.removeItem(TOKEN_KEY);
   authListeners.forEach((listener) => listener());
 }
 
@@ -159,7 +166,7 @@ export const signOut = () => setAccessToken(null);
 /** The saved token, or null when there is none or it has expired. */
 function readAccessToken(): string | null {
   if (typeof window === "undefined") return null;
-  const token = window.localStorage.getItem(TOKEN_KEY);
+  const token = window.sessionStorage.getItem(TOKEN_KEY);
   // Tokens look like "<username>.<expiresAt unix seconds>.<signature>".
   const expiresAt = Number(token?.split(".").at(-2));
   if (!token || !(expiresAt * 1000 > Date.now())) return null;
@@ -170,16 +177,11 @@ export function hasAccessToken() {
   return readAccessToken() !== null;
 }
 
-/** Notifies when the user signs in or out, including from another tab. */
+/** Notifies when the user signs in or out in this tab. */
 export function subscribeToAuth(listener: () => void) {
   authListeners.add(listener);
-  const onStorage = (e: StorageEvent) => {
-    if (e.key === TOKEN_KEY || e.key === null) listener();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     authListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
   };
 }
 

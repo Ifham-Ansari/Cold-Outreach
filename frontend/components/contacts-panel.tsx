@@ -331,13 +331,13 @@ function ContactsTable({
   onRowClick: (row: number, shiftKey: boolean) => void;
 }) {
   return (
-    <div className="relative max-h-[560px] overflow-auto rounded-lg border border-zinc-200">
+    <div className="relative max-h-140 overflow-auto rounded-lg border border-zinc-200">
       {loading && (
         <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/60 pt-16">
           <Spinner className="size-5 text-indigo-600" />
         </div>
       )}
-      <table className="w-full min-w-[640px] text-left text-sm">
+      <table className="w-full min-w-160 text-left text-sm">
         <thead className="sticky top-0 z-10 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
           <tr>
             <th className="w-16 px-3 py-2 font-medium">#</th>
@@ -357,7 +357,7 @@ function ContactsTable({
                 className={cx(
                   "cursor-pointer select-none",
                   inRange ? "bg-indigo-50 hover:bg-indigo-100/70" : "hover:bg-zinc-50",
-                  anchor === contact.row && "outline outline-2 -outline-offset-2 outline-indigo-500",
+                  anchor === contact.row && "outline-2 -outline-offset-2 outline-indigo-500",
                 )}
               >
                 <td className={cx("px-3 py-2 tabular-nums", inRange ? "font-semibold text-indigo-700" : "text-zinc-400")}>

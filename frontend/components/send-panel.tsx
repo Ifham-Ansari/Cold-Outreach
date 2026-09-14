@@ -414,7 +414,7 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
 
       {log.length > 0 && (
         <div className="max-h-72 overflow-auto rounded-md border border-zinc-100">
-          <table className="w-full min-w-[560px] text-left text-xs">
+          <table className="w-full min-w-140 text-left text-xs">
             <thead className="sticky top-0 bg-zinc-50 text-zinc-500">
               <tr>
                 <th className="px-2 py-1.5 font-medium">Row</th>
