@@ -18,4 +18,8 @@ async function bootstrap() {
   await app.listen(port);
   console.log(`Cold Outreach API running on http://localhost:${port}/api`);
 }
-await bootstrap();
+
+// Not awaited: on Vercel, app.listen() is intercepted and its promise never
+// resolves, and Vercel waits for this module to finish loading before it
+// serves requests. A top-level `await` here makes every request time out.
+void bootstrap();
