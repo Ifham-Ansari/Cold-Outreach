@@ -6,3 +6,6 @@ coverage
 # Saved mailbox passwords (encrypted), the encryption key, leads and attachments
 data
 .env
+
+# Vercel CLI output
+.vercel

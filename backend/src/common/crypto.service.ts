@@ -12,11 +12,17 @@ import { DATA_DIR } from './paths.js';
 /** Encrypts saved SMTP passwords at rest with AES-256-GCM. */
 @Injectable()
 export class CryptoService {
-  private readonly key: Buffer;
+  private cachedKey: Buffer | null = null;
 
-  constructor() {
-    const secret = process.env.ENCRYPTION_KEY || loadOrCreateSecret();
-    this.key = createHash('sha256').update(secret).digest();
+  /**
+   * Resolved on first use rather than at startup, so a missing ENCRYPTION_KEY
+   * fails only the requests that need it and GET /api/health can report it.
+   */
+  private get key(): Buffer {
+    this.cachedKey ??= createHash('sha256')
+      .update(process.env.ENCRYPTION_KEY || loadOrCreateSecret())
+      .digest();
+    return this.cachedKey;
   }
 
   encrypt(plain: string): string {
