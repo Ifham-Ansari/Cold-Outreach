@@ -1195,3 +1195,213 @@ describe('bulk send notes', () => {
     expect((await sender()).files[0].lastSentRows.initial).toBe(1);
   });
 });
+
+describe('leads page: every lead, with Replied and Outcome columns', () => {
+  let hana: string;
+  let ivy: string;
+  let hanaFile: string;
+  let ivyFile: string;
+  const leads = (query = '') => get(`/leads?pageSize=500${query}`);
+  const call = async (listId: string, row: number, what: 'replied' | 'outcome', body: object, status = 201) => {
+    const res = await request(app.getHttpServer()).post(`/api/leads/${listId}/${row}/${what}`).set('Authorization', await token()).send(body);
+    expect(res.status, JSON.stringify(res.body)).toBe(status);
+    return res.body;
+  };
+  const setReplied = (listId: string, row: number, replied: boolean, status = 201) => call(listId, row, 'replied', { replied }, status);
+  const setOutcome = (listId: string, row: number, outcome: string | null, status = 201) => call(listId, row, 'outcome', { outcome }, status);
+  const mine = (result: { rows: { listId: string; row: number }[] }) =>
+    result.rows.filter((r) => r.listId === hanaFile || r.listId === ivyFile).map((r) => `${r.listId === hanaFile ? 'H' : 'I'}${r.row}`);
+  const lead = async (listId: string, row: number) =>
+    (await leads(`&listId=${listId}`)).rows.find((r: { row: number }) => r.row === row);
+  const eligible = async (step: string) => (await get(`/outreach/${hana}/eligible?step=${step}`)).leads.map((l: { row: number }) => l.row);
+
+  it('lists the leads of every file with their file, sender and stage', async () => {
+    hana = (await post('/accounts', { provider: 'custom', fromName: 'Hana', email: 'hana@company.com', password: 'x', host: 'smtp.test', port: 465 })).id;
+    ivy = (await post('/accounts', { provider: 'custom', fromName: 'Ivy', email: 'ivy@company.com', password: 'x', host: 'smtp.test', port: 465 })).id;
+    hanaFile = (await upload('Hana Leads.xlsx', [
+      ['Hana Salon', 'Austin', 'TX', 'h1@leads.com'],
+      ['Hana Spa', 'Austin', 'TX', 'h2@leads.com'],
+      ['Hana Nails', 'Austin', 'TX', 'h3@leads.com'],
+    ])).id;
+    travel(1000);
+    ivyFile = (await upload('Ivy Leads.xlsx', [
+      ['Ivy Barbers', 'Dallas', 'TX', 'i1@leads.com'],
+      ['Ivy Salon', 'Dallas', 'TX', 'i2@leads.com'],
+    ])).id;
+    await post(`/contacts/${hanaFile}/sender`, { accountId: hana });
+    await post(`/contacts/${ivyFile}/sender`, { accountId: ivy });
+    await sendStep(hana, 'initial', [{ listId: hanaFile, row: 1 }, { listId: hanaFile, row: 2 }]);
+    await request(app.getHttpServer()).delete(`/api/contacts/${ivyFile}/rows/1`).set('Authorization', await token()).expect(200);
+
+    const all = await leads();
+    // Newest file first, deleted rows left out.
+    expect(mine(all)).toEqual(['I2', 'H1', 'H2', 'H3']);
+    expect(await lead(hanaFile, 1)).toMatchObject({
+      fileName: 'Hana Leads.xlsx',
+      senderId: hana,
+      businessName: 'Hana Salon',
+      email: 'h1@leads.com',
+      stage: 'sent',
+      replied: false,
+      outcome: null,
+    });
+    expect((await lead(hanaFile, 1)).lastSentAt).toBeTruthy();
+  });
+
+  it('searches by name or email and filters by file, sender and stage', async () => {
+    expect(mine(await leads('&search=salon'))).toEqual(['I2', 'H1']);
+    expect(mine(await leads('&search=h3@'))).toEqual(['H3']);
+    expect(mine(await leads(`&listId=${hanaFile}`))).toEqual(['H1', 'H2', 'H3']);
+    expect(mine(await leads(`&senderId=${ivy}`))).toEqual(['I2']);
+    expect(mine(await leads(`&senderId=${hana}&stage=not_sent`))).toEqual(['H3']);
+    expect((await get('/leads?outcome=bogus', 400)).message).toBeTruthy();
+    expect((await get('/leads?replied=maybe', 400)).message).toBeTruthy();
+  });
+
+  it('marks a lead replied, which stops its follow-ups, and clears it again', async () => {
+    expect(await setReplied(hanaFile, 1, true)).toEqual({ replied: true, status: 'replied' });
+    expect(await lead(hanaFile, 1)).toMatchObject({ replied: true, outcome: null });
+    expect(mine(await leads(`&listId=${hanaFile}&replied=yes`))).toEqual(['H1']);
+    expect((await leads(`&listId=${hanaFile}`)).repliedCounts).toEqual({ yes: 1, no: 2 });
+
+    travel(2 * DAY + 60_000);
+    expect(await eligible('followup_1')).toEqual([2]);
+    expect(await setReplied(hanaFile, 1, false)).toEqual({ replied: false, status: 'sent' });
+    expect(await eligible('followup_1')).toEqual([1, 2]);
+  });
+
+  it('a conversation marks the lead replied too', async () => {
+    expect(await setOutcome(hanaFile, 2, 'conversation')).toEqual({ outcome: 'conversation', status: 'replied' });
+    expect(await lead(hanaFile, 2)).toMatchObject({ replied: true, outcome: 'conversation' });
+    expect(await eligible('followup_1')).toEqual([1]);
+    // Clearing the outcome leaves the lead replied; that is cleared in the Replied column.
+    expect(await setOutcome(hanaFile, 2, null)).toEqual({ outcome: null, status: 'replied' });
+    expect(await setReplied(hanaFile, 2, false)).toEqual({ replied: false, status: 'sent' });
+  });
+
+  it('won and lost take the lead out of the campaign: no initial email and no follow-ups', async () => {
+    // Row 1 got the initial email; row 3 never did.
+    expect(await setOutcome(hanaFile, 1, 'won')).toEqual({ outcome: 'won', status: 'sent' });
+    expect(await setOutcome(hanaFile, 3, 'lost')).toEqual({ outcome: 'lost', status: 'pending' });
+    expect(await eligible('followup_1')).toEqual([2]);
+    expect(await eligible('initial')).toEqual([]);
+    expect((await get(`/outreach/${hana}/files/${hanaFile}`)).rows.map((r: { progress: { label: string } }) => r.progress.label)).toEqual([
+      'Won',
+      'Follow-up 1 ready',
+      'Lost',
+    ]);
+
+    outbox.length = 0;
+    const range = await request(app.getHttpServer())
+      .post('/api/campaigns')
+      .set('Authorization', await token())
+      .send({ accountId: hana, listId: hanaFile, fromRow: 3, toRow: 3, skipAlreadySent: false, ...content('range') });
+    expect(range.status).toBe(400);
+    const stats = await get(`/contacts/${hanaFile}/range?from=1&to=3&skipAlreadySent=false`);
+    expect(stats).toMatchObject({ outOfCampaign: 2 });
+    expect((await leads(`&listId=${hanaFile}`)).counts).toEqual({ all: 3, none: 1, conversation: 0, won: 1, lost: 1, out_of_campaign: 0 });
+
+    // Cleared, they are back in the campaign.
+    expect(await setOutcome(hanaFile, 1, null)).toEqual({ outcome: null, status: 'sent' });
+    expect(await setOutcome(hanaFile, 3, null)).toEqual({ outcome: null, status: 'pending' });
+    expect(await eligible('followup_1')).toEqual([1, 2]);
+    expect(await eligible('initial')).toEqual([3]);
+  });
+
+  it('shows leads marked replied elsewhere, keeps unsubscribed leads unsubscribed, and rejects bad values', async () => {
+    await post(`/contacts/${hanaFile}/rows/2/status`, { status: 'replied' });
+    expect(await lead(hanaFile, 2)).toMatchObject({ replied: true, outcome: null });
+
+    await post(`/contacts/${ivyFile}/rows/2/status`, { status: 'unsubscribed' });
+    expect(await setReplied(ivyFile, 2, true)).toEqual({ replied: false, status: 'unsubscribed' });
+    expect(await setOutcome(ivyFile, 2, 'conversation')).toEqual({ outcome: 'conversation', status: 'unsubscribed' });
+
+    // A lead marked with the earlier single dropdown ("replied" as an outcome) shows it in the Replied column only.
+    const db = new MongoClient(mongo.getUri());
+    await db.connect();
+    await db.db('outreach-e2e').collection('lists').updateOne({ _id: hanaFile as never }, { $set: { 'rows.2.outcome': 'replied', 'rows.2.status': 'replied' } });
+    await db.close();
+    expect(await lead(hanaFile, 3)).toMatchObject({ replied: true, outcome: null });
+
+    expect((await setOutcome(hanaFile, 1, 'replied', 400)).message).toEqual(['Outcome must be one of: conversation, won, lost, out_of_campaign.']);
+    expect((await call(hanaFile, 1, 'replied', { replied: 'yes' }, 400)).message).toEqual(['Replied must be true or false.']);
+    await setOutcome(ivyFile, 1, 'won', 404);
+    await setReplied(ivyFile, 1, true, 404);
+  });
+});
+
+describe('leads page: out from campaign', () => {
+  let accountId: string;
+  let listId: string;
+  const setOutcome = async (row: number, outcome: string | null) => {
+    const res = await request(app.getHttpServer()).post(`/api/leads/${listId}/${row}/outcome`).set('Authorization', await token()).send({ outcome });
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    return res.body;
+  };
+  const saveEmails = async () => {
+    const steps = Object.fromEntries(
+      ['initial', 'followup_1', 'followup_2', 'followup_3', 'followup_4', 'followup_5'].map((key) => [
+        key,
+        { subject: `${key} for {{business_name}}`, body: `${key}.`, attachmentChoice: 'none', attachmentId: null },
+      ]),
+    );
+    await request(app.getHttpServer()).put(`/api/templates/accounts/${accountId}`).set('Authorization', await token()).send({ steps }).expect(200);
+  };
+
+  it('gets no initial email from any page, even with "skip already emailed" off', async () => {
+    accountId = (await post('/accounts', { provider: 'custom', fromName: 'Jade', email: 'jade@company.com', password: 'x', host: 'smtp.test', port: 465 })).id;
+    listId = (await upload('Jade Leads.xlsx', [
+      ['Jade One', 'Austin', 'TX', 'j1@out.com'],
+      ['Jade Two', 'Austin', 'TX', 'j2@out.com'],
+      ['Jade Three', 'Austin', 'TX', 'j3@out.com'],
+    ])).id;
+    await post(`/contacts/${listId}/sender`, { accountId });
+    await saveEmails();
+
+    // Out from campaign keeps the lead's status: it didn't reply.
+    expect(await setOutcome(2, 'out_of_campaign')).toEqual({ outcome: 'out_of_campaign', status: 'pending' });
+    const stats = await get(`/contacts/${listId}/range?from=1&to=3&skipAlreadySent=false`);
+    expect(stats).toMatchObject({ total: 3, toSend: 2, outOfCampaign: 1 });
+
+    outbox.length = 0;
+    const range = await post('/campaigns', { accountId, listId, fromRow: 1, toRow: 3, skipAlreadySent: false, ...content('range') });
+    expect(await runToEnd(range.id)).toMatchObject({ status: 'completed', sent: 2, skipped: 1 });
+    expect(outbox.map((m) => m.to)).toEqual(['j1@out.com', 'j3@out.com']);
+
+    // Not offered on the sender's page either, and it counts as done for the Last Sent Row.
+    expect((await get(`/outreach/${accountId}/files/${listId}`)).rows[1].progress).toMatchObject({ state: 'skipped', label: 'Out from campaign', eligible: false });
+  });
+
+  it('gets no follow-ups from the sender page, Bulk Send or the Campaigns page', async () => {
+    // Row 1 got the initial email, then is taken out of the campaign.
+    await setOutcome(1, 'out_of_campaign');
+    travel(2 * DAY + 60_000);
+    expect((await get(`/outreach/${accountId}/eligible?step=followup_1`)).leads.map((l: { row: number }) => l.row)).toEqual([3]);
+
+    const preview = await get(`/bulk-send/${accountId}/preview?listId=${listId}&step=followup_1&fromRow=1&toRow=3`);
+    expect(preview).toMatchObject({ toSend: 1 });
+    // Rows 1 and 2 are both out from campaign.
+    expect(preview.skipped).toContainEqual({ reason: 'Out from campaign', count: 2 });
+
+    // Even if it was picked before being taken out, the last check before sending stops it.
+    outbox.length = 0;
+    const picked = await post('/campaigns/step', { accountId, step: 'followup_1', leads: [{ listId, row: 3 }], ...content('followup_1') });
+    await setOutcome(3, 'lost');
+    expect(await runToEnd(picked.id)).toMatchObject({ status: 'completed', sent: 0, skipped: 1 });
+    expect(outbox).toEqual([]);
+    const refused = await request(app.getHttpServer()).post('/api/campaigns').set('Authorization', await token()).send({ accountId, listId, fromRow: 1, toRow: 3, skipAlreadySent: true, email: 'followup_1', ...content('followup_1') });
+    expect(refused.status).toBe(400);
+
+    const leads = await get(`/leads?listId=${listId}`);
+    expect(leads.counts).toMatchObject({ all: 3, out_of_campaign: 2, lost: 1, none: 0 });
+  });
+
+  it('comes back into the campaign when the outcome is cleared', async () => {
+    expect(await setOutcome(1, null)).toEqual({ outcome: null, status: 'sent' });
+    expect((await get(`/outreach/${accountId}/eligible?step=followup_1`)).leads.map((l: { row: number }) => l.row)).toEqual([1]);
+    outbox.length = 0;
+    const started = await post('/campaigns/step', { accountId, step: 'followup_1', leads: [{ listId, row: 1 }], ...content('followup_1') });
+    expect(await runToEnd(started.id)).toMatchObject({ status: 'completed', sent: 1 });
+    expect(outbox.map((m) => m.to)).toEqual(['j1@out.com']);
+  });
+});

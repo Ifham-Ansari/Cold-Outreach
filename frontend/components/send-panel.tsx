@@ -78,6 +78,7 @@ export function SendPanel({
               value.duplicates && `${value.duplicates} duplicates`,
               value.unsubscribed && `${value.unsubscribed} unsubscribed`,
               value.deleted && `${value.deleted} deleted`,
+              value.outOfCampaign && `${value.outOfCampaign} out from campaign`,
             ].filter((reason): reason is string => Boolean(reason)),
           }))
         : api.bulk.preview(account!.id, { listId: list.id, step: email, fromRow: range.from, toRow: range.to, startAt: null }).then((value) => ({

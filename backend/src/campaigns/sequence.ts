@@ -6,6 +6,14 @@ export type CampaignStep = (typeof CAMPAIGN_STEPS)[number];
 export type FollowupStep = Exclude<CampaignStep, 'initial'>;
 export const FOLLOWUP_STEPS = CAMPAIGN_STEPS.slice(1) as FollowupStep[];
 
+/** Outcomes set on the Leads page that take a lead out of the campaign: it gets no emails at all. */
+export const OUT_OF_CAMPAIGN_OUTCOMES = ['won', 'lost', 'out_of_campaign'];
+const OUT_OF_CAMPAIGN_LABELS: Record<string, string> = { won: 'Won', lost: 'Lost', out_of_campaign: 'Out from campaign' };
+
+export function isOutOfCampaign(row: { outcome?: string | null }): boolean {
+  return OUT_OF_CAMPAIGN_OUTCOMES.includes(row.outcome ?? '');
+}
+
 /**
  * The emails written for the sequence: two versions of the initial email, meant
  * for different days of the week, then the five follow-ups. Both versions are the
@@ -251,6 +259,10 @@ export function evaluateLeads(
 
       if (row.deleted) {
         set('skipped', 'Deleted', { note: 'Deleted from the lead file' });
+        continue;
+      }
+      if (isOutOfCampaign(row)) {
+        set('skipped', OUT_OF_CAMPAIGN_LABELS[row.outcome!], { note: 'Out from campaign (set on the Leads page)' });
         continue;
       }
       if (!row.valid) {

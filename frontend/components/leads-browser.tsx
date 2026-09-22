@@ -10,7 +10,7 @@ import { Alert, Badge, Button, cx, Input, Spinner, useNotifications } from "./ui
 const PAGE_SIZE = 100;
 const SEARCH_DELAY_MS = 300;
 
-const STAGE_LABELS: Record<LeadStage, string> = {
+export const STAGE_LABELS: Record<LeadStage, string> = {
   not_sent: "Not sent",
   sent: "Sent",
   followup_1: "Follow-up 1",
@@ -418,6 +418,10 @@ function ContactsTable({
 }
 
 function StatusBadge({ contact }: { contact: ContactRow }) {
+  // Won, lost and out of campaign: the lead gets no more emails.
+  if (contact.outcome === "won") return <Badge tone="success" title="Out of the campaign: no more emails">Won</Badge>;
+  if (contact.outcome === "lost") return <Badge title="Out of the campaign: no more emails">Lost</Badge>;
+  if (contact.outcome === "out_of_campaign") return <Badge tone="danger">Out from campaign</Badge>;
   if (!contact.valid) return <Badge tone="warning">Invalid email</Badge>;
   if (contact.status === "sent") {
     const followup = contact.currentStage?.startsWith("followup_") ? `Follow-up ${contact.currentStage.at(-1)} sent` : null;

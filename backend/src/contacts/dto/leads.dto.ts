@@ -1,0 +1,56 @@
+import { Type } from 'class-transformer';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { LEAD_OUTCOMES, LEAD_STAGES, type LeadOutcome, type LeadStage } from '../contacts.service.js';
+
+/** Search and filters for the Leads page. */
+export class LeadsQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page = 1;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(10)
+  @Max(500)
+  pageSize = 100;
+
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  @IsIn([...LEAD_OUTCOMES, 'none'])
+  outcome?: LeadOutcome | 'none';
+
+  @IsOptional()
+  @IsIn(['yes', 'no'])
+  replied?: 'yes' | 'no';
+
+  @IsOptional()
+  @IsIn(LEAD_STAGES)
+  stage?: LeadStage;
+
+  /** A sender id, or `none` for files without a sender. */
+  @IsOptional()
+  @IsString()
+  senderId?: string;
+
+  @IsOptional()
+  @IsString()
+  listId?: string;
+}
+
+export class LeadRepliedDto {
+  @IsBoolean({ message: 'Replied must be true or false.' })
+  replied: boolean;
+}
+
+export class LeadOutcomeDto {
+  /** Null clears the outcome. */
+  @IsOptional()
+  @IsIn(LEAD_OUTCOMES, { message: `Outcome must be one of: ${LEAD_OUTCOMES.join(', ')}.` })
+  outcome: LeadOutcome | null = null;
+}

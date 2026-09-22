@@ -22,6 +22,7 @@ import {
   type EmailKey,
   evaluateLeads,
   ineligibleReason,
+  isOutOfCampaign,
   leadKey,
   stepHistory,
   stepLabel,
@@ -931,6 +932,7 @@ function toCampaign<T extends { step?: CampaignStep }>(doc: Doc<T>): T {
 /** Re-checked right before sending, because a lead can change after its campaign was created. */
 function skipReasonAtSend(contact: ContactRow, step: CampaignStep, skipAlreadySent: boolean): string | null {
   if (contact.deleted) return 'Deleted from the lead file';
+  if (isOutOfCampaign(contact)) return 'Out from campaign';
   if (contact.status === 'unsubscribed') return 'Unsubscribed';
   if (step === 'initial') return skipAlreadySent && wasEmailed(contact) ? 'Already emailed' : null;
   if (contact.status === 'replied') return 'Marked as replied';

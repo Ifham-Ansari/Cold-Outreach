@@ -64,6 +64,58 @@ export interface ContactRow {
   error: string | null;
   /** Deleted: an empty slot that keeps the other rows' numbers. Never listed. */
   deleted?: boolean;
+  /** Set on the Leads page. */
+  outcome?: LeadOutcome | null;
+}
+
+/**
+ * How a lead turned out, set on the Leads page. Won, lost and out of campaign
+ * take the lead out of the campaign (no emails at all); a conversation also marks
+ * the lead replied. Replied is its own column there.
+ */
+export const LEAD_OUTCOMES = ["conversation", "won", "lost", "out_of_campaign"] as const;
+export type LeadOutcome = (typeof LEAD_OUTCOMES)[number];
+
+/** One lead on the Leads page, with the file and sender it belongs to. */
+export interface LeadListRow {
+  listId: string;
+  fileName: string;
+  senderId: string | null;
+  row: number;
+  businessName: string;
+  location: string;
+  email: string;
+  valid: boolean;
+  status: RowStatus;
+  stage: LeadStage;
+  /** Marked replied, here or on the sender's Assigned leads page. */
+  replied: boolean;
+  outcome: LeadOutcome | null;
+  lastSentAt: string | null;
+}
+
+export interface LeadsPage {
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  /** Leads matching the search and every filter. */
+  matching: number;
+  /** Leads matching everything but the outcome filter, in total and per outcome. */
+  counts: Record<LeadOutcome | "all" | "none", number>;
+  /** Leads matching everything but the replied filter, replied or not. */
+  repliedCounts: { yes: number; no: number };
+  rows: LeadListRow[];
+}
+
+export interface LeadsFilter {
+  search?: string;
+  /** An outcome, or `none` for leads without one. */
+  outcome?: LeadOutcome | "none";
+  replied?: "yes" | "no";
+  stage?: LeadStage;
+  /** A sender id, or `none` for files without a sender. */
+  senderId?: string;
+  listId?: string;
 }
 
 /** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
@@ -212,6 +264,7 @@ export interface RangeStats {
   duplicates: number;
   unsubscribed?: number;
   deleted?: number;
+  outOfCampaign?: number;
 }
 
 export type AttachmentKind = "document" | "video";
@@ -562,6 +615,20 @@ export const api = {
     remove: (id: string) => request<{ ok: true }>(`/contacts/${id}`, { method: "DELETE" }),
     /** Deletes one lead from the file and the database; other rows keep their numbers. */
     removeRow: (id: string, row: number) => request<ListSummary>(`/contacts/${id}/rows/${row}`, { method: "DELETE" }),
+  },
+  leads: {
+    /** Every lead of every file, newest file first. */
+    list: (page: number, pageSize: number, filter: LeadsFilter = {}) => {
+      const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      for (const [key, value] of Object.entries(filter)) if (value) query.set(key, String(value).trim());
+      return request<LeadsPage>(`/leads?${query}`);
+    },
+    /** Sets or clears (null) how a lead turned out. */
+    /** Marks a lead replied (which stops its follow-ups), or not. */
+    setReplied: (listId: string, row: number, replied: boolean) =>
+      post<{ replied: boolean; status: RowStatus }>(`/leads/${listId}/${row}/replied`, { replied }),
+    setOutcome: (listId: string, row: number, outcome: LeadOutcome | null) =>
+      post<{ outcome: LeadOutcome | null; status: RowStatus }>(`/leads/${listId}/${row}/outcome`, { outcome }),
   },
   attachments: {
     list: () => request<Attachment[]>("/attachments"),

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, FileUp, History, Layers, LayoutDashboard, Mail, Send, Users } from "lucide-react";
+import { Bell, BookUser, FileUp, History, Layers, LayoutDashboard, Mail, Send, Users } from "lucide-react";
 import { api, errorText, signOut, type Account, type CampaignStep, type EmailKey, type ListSummary } from "@/lib/api";
 import { useAutosave } from "@/lib/autosave";
 import { driveCampaign, setCampaignRunnerActive } from "@/lib/campaign-runner";
@@ -11,14 +11,15 @@ import { AccountPage, type AccountTab } from "./account-page";
 import { BulkSendPage } from "./bulk-send";
 import { CampaignsView } from "./campaigns-view";
 import { ContactsPanel } from "./contacts-panel";
+import { LeadsPage } from "./leads-page";
 import { SenderPanel } from "./sender-panel";
 import { CrmOverview } from "./crm-overview";
 import { NotificationsPanel } from "./notifications-panel";
 import { OutreachEmails } from "./outreach-emails";
 import { Alert, Button, NotificationsProvider, Spinner } from "./ui";
 
-type View = "dashboard" | "import" | "campaigns" | "bulk" | "outreach" | "notifications" | "history" | "senders";
-const VIEWS: View[] = ["dashboard", "import", "campaigns", "bulk", "outreach", "notifications", "history", "senders"];
+type View = "dashboard" | "import" | "leads" | "campaigns" | "bulk" | "outreach" | "notifications" | "history" | "senders";
+const VIEWS: View[] = ["dashboard", "import", "leads", "campaigns", "bulk", "outreach", "notifications", "history", "senders"];
 const MOBILE_LABELS: Partial<Record<View, string>> = { import: "Import Leads", bulk: "Bulk Send", outreach: "Outreach", senders: "Senders" };
 
 /** The open page, kept in the URL hash so refreshing or going back keeps it. */
@@ -130,6 +131,7 @@ export default function Dashboard() {
           <nav className="mt-8 space-y-1" aria-label="Primary navigation">
             <NavItem active={navActive("dashboard")} onClick={() => go("dashboard")} icon={<LayoutDashboard />}>Dashboard</NavItem>
             <NavItem active={navActive("import")} onClick={() => go("import")} icon={<FileUp />}>Import Leads</NavItem>
+            <NavItem active={navActive("leads")} onClick={() => go("leads")} icon={<BookUser />}>Leads</NavItem>
             <NavItem active={navActive("campaigns")} onClick={() => go("campaigns")} icon={<Send />}>Campaigns</NavItem>
             <NavItem active={navActive("bulk")} onClick={() => go("bulk")} icon={<Layers />}>Bulk Send</NavItem>
             <NavItem active={navActive("outreach")} onClick={() => go("outreach")} icon={<Mail />}>Outreach Emails</NavItem>
@@ -146,6 +148,7 @@ export default function Dashboard() {
             </div>
             {view === "dashboard" && <CrmOverview onNavigate={(next) => go(next)} />}
             {view === "senders" && <SenderPanel selected={account} onSelect={setAccount} onOpen={(selected) => openAccount(selected.id)} />}
+            {view === "leads" && <LeadsPage onImport={() => go("import")} />}
             {view === "import" && <ContactsPanel list={list} onListChange={setList} rangeInput={rangeInput} onRangeChange={setRangeInput} refreshKey={rowsVersion} onSelectSender={setAccount} onStartCampaign={() => go("campaigns")} onOpenAccount={(id) => openAccount(id)} />}
             {(view === "campaigns" || view === "history") && !draft && (
               draftError ? <Alert tone="danger">Couldn’t load the saved email: {draftError} <button type="button" className="font-medium underline" onClick={() => setDraftAttempt((n) => n + 1)}>Try again</button></Alert> : <div className="flex justify-center py-16"><Spinner className="size-5 text-indigo-600" /></div>

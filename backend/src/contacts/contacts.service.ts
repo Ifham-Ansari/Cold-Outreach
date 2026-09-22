@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import {
   CAMPAIGN_STEPS,
   type CampaignStep,
+  isOutOfCampaign,
+  OUT_OF_CAMPAIGN_OUTCOMES,
   SENDING_STALE_MS,
   type StepHistory,
   stepHistory,
@@ -50,6 +52,45 @@ export interface ContactRow {
    * erased, and only this empty slot is left, so other leads keep their row numbers.
    */
   deleted?: boolean;
+  /**
+   * Set on the Leads page. Won, lost and out of campaign take the lead out of the
+   * campaign (no emails at all); a conversation also marks the lead replied.
+   */
+  outcome?: LeadOutcome | null;
+}
+
+/** How a lead turned out, set on the Leads page. Replied is its own column there: the `replied` row status. */
+export const LEAD_OUTCOMES = ['conversation', 'won', 'lost', 'out_of_campaign'] as const;
+export type LeadOutcome = (typeof LEAD_OUTCOMES)[number];
+
+/** One lead on the Leads page, with the file and sender it belongs to. */
+export interface LeadListRow {
+  listId: string;
+  fileName: string;
+  senderId: string | null;
+  row: number;
+  businessName: string;
+  location: string;
+  email: string;
+  valid: boolean;
+  status: RowStatus;
+  stage: LeadStage;
+  /** Marked replied, here or on the sender's Assigned leads page. */
+  replied: boolean;
+  outcome: LeadOutcome | null;
+  /** When the lead was last sent an email. */
+  lastSentAt: string | null;
+}
+
+export interface LeadsFilter {
+  search?: string;
+  /** An outcome, or `none` for leads without one. */
+  outcome?: LeadOutcome | 'none';
+  replied?: 'yes' | 'no';
+  stage?: LeadStage;
+  /** A sender id, or `none` for files without a sender. */
+  senderId?: string;
+  listId?: string;
 }
 
 /** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
@@ -215,6 +256,7 @@ export class ContactsService {
       duplicates: count('Duplicate email in this range'),
       unsubscribed: count('Unsubscribed'),
       deleted: count('Deleted'),
+      outOfCampaign: count('Out from campaign'),
     };
   }
 
@@ -244,6 +286,118 @@ export class ContactsService {
       steps.initial?.status === 'sent' ? 'sent' : steps.initial?.status === 'failed' ? 'failed' : 'pending';
     await this.setFields(id, row, { status: status === 'pending' ? restored : status, steps });
     return { ok: true };
+  }
+
+  /**
+   * Every lead of every file, newest file first, optionally only those whose
+   * name or email contains `search` and that match the filters. `counts` has how
+   * many leads matching everything but the outcome filter have each outcome.
+   */
+  async allLeads(page: number, pageSize: number, filter: LeadsFilter = {}) {
+    const lists = await this.lists
+      .find(
+        {},
+        {
+          projection: {
+            fileName: 1,
+            assignedSenderId: 1,
+            uploadedAt: 1,
+            'rows.row': 1,
+            'rows.businessName': 1,
+            'rows.location': 1,
+            'rows.email': 1,
+            'rows.valid': 1,
+            'rows.status': 1,
+            'rows.steps': 1,
+            'rows.lastAttemptAt': 1,
+            'rows.error': 1,
+            'rows.outcome': 1,
+            'rows.deleted': 1,
+            'rows.extraData.name': 1,
+          },
+        },
+      )
+      .sort({ uploadedAt: -1 })
+      .toArray();
+
+    const needle = filter.search?.trim().toLowerCase() ?? '';
+    const found: LeadListRow[] = [];
+    for (const list of lists) {
+      const senderId = list.assignedSenderId ?? null;
+      if (filter.listId && list._id !== filter.listId) continue;
+      if (filter.senderId && (filter.senderId === 'none' ? senderId !== null : senderId !== filter.senderId)) continue;
+      for (const row of list.rows) {
+        if (row.deleted) continue;
+        if (needle && ![row.businessName, row.email, row.extraData?.name].some((value) => value?.toLowerCase().includes(needle))) continue;
+        const stage = leadStage(row);
+        if (filter.stage && stage !== filter.stage) continue;
+        const history = stepHistory(row);
+        const sentTimes = Object.values(history).map((record) => record?.sentAt).filter((at): at is string => Boolean(at));
+        found.push({
+          listId: list._id,
+          fileName: list.fileName,
+          senderId,
+          row: row.row,
+          businessName: row.businessName,
+          location: row.location,
+          email: row.email,
+          valid: row.valid,
+          status: row.status,
+          stage,
+          replied: row.status === 'replied',
+          // Leads marked with the earlier single dropdown may still say `replied`, which is now its own column.
+          outcome: LEAD_OUTCOMES.includes(row.outcome as LeadOutcome) ? (row.outcome as LeadOutcome) : null,
+          lastSentAt: sentTimes.sort().at(-1) ?? null,
+        });
+      }
+    }
+
+    const byOutcome = (lead: LeadListRow) => !filter.outcome || (lead.outcome ?? 'none') === filter.outcome;
+    const byReplied = (lead: LeadListRow) => !filter.replied || lead.replied === (filter.replied === 'yes');
+    // Each count leaves out its own filter, so the options show how many each would give.
+    const withReplied = found.filter(byReplied);
+    const counts = { all: withReplied.length, none: 0, conversation: 0, won: 0, lost: 0, out_of_campaign: 0 };
+    for (const lead of withReplied) counts[lead.outcome ?? 'none']++;
+    const repliedCounts = { yes: 0, no: 0 };
+    for (const lead of found.filter(byOutcome)) repliedCounts[lead.replied ? 'yes' : 'no']++;
+    const matching = withReplied.filter(byOutcome);
+    const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
+    const current = Math.min(Math.max(1, page), totalPages);
+    const start = (current - 1) * pageSize;
+    return { page: current, pageSize, totalPages, matching: matching.length, counts, repliedCounts, rows: matching.slice(start, start + pageSize) };
+  }
+
+  /**
+   * The Leads page's Replied column: marks the lead replied (the existing way
+   * to stop its follow-ups, the same as on the sender's Assigned leads page), or
+   * puts it back as it was. An unsubscribed lead stays unsubscribed.
+   */
+  async setReplied(listId: string, row: number, replied: boolean) {
+    const contact = (await this.get(listId)).rows[row - 1];
+    if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
+    // Saved explicitly so rows emailed before per-step tracking keep their history once `status` changes.
+    const steps = stepHistory(contact);
+    const restored: RowStatus =
+      steps.initial?.status === 'sent' ? 'sent' : steps.initial?.status === 'failed' ? 'failed' : 'pending';
+    const status: RowStatus =
+      contact.status === 'unsubscribed' ? 'unsubscribed' : replied ? 'replied' : contact.status === 'replied' ? restored : contact.status;
+    await this.setFields(listId, row, { status, steps });
+    return { replied: status === 'replied', status };
+  }
+
+  /**
+   * Sets how a lead turned out. Won, lost and out of campaign take the lead out
+   * of the campaign: it gets no emails at all until the outcome is cleared. A
+   * conversation means the lead replied, so it is marked replied too (clearing
+   * the outcome leaves that as it is).
+   */
+  async setOutcome(listId: string, row: number, outcome: LeadOutcome | null) {
+    const contact = (await this.get(listId)).rows[row - 1];
+    if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
+    const steps = stepHistory(contact);
+    const status: RowStatus = outcome === 'conversation' && contact.status !== 'unsubscribed' ? 'replied' : contact.status;
+    await this.setFields(listId, row, { outcome, status, steps });
+    return { outcome, status };
   }
 
   /**
@@ -314,6 +468,7 @@ export class ContactsService {
         _id: listId,
         [`${path}.row`]: row,
         [`${path}.deleted`]: { $ne: true },
+        [`${path}.outcome`]: { $nin: OUT_OF_CAMPAIGN_OUTCOMES },
         [`${path}.status`]: { $nin: blockedRowStatuses },
         $or: [
           { [`${stepPath}.status`]: { $nin: allowResend ? ['sending'] : ['sent', 'sending'] } },
@@ -409,6 +564,7 @@ export function planRange(
 
   return list.rows.slice(fromRow - 1, toRow).map((contact): PlannedRow => {
     if (contact.deleted) return { contact, action: 'skip', reason: 'Deleted' };
+    if (isOutOfCampaign(contact)) return { contact, action: 'skip', reason: 'Out from campaign' };
     if (!contact.valid) return { contact, action: 'skip', reason: 'Invalid or missing email' };
     if (contact.status === 'unsubscribed') return { contact, action: 'skip', reason: 'Unsubscribed' };
     if (alreadySent.has(contact.email)) return { contact, action: 'skip', reason: 'Already emailed' };
