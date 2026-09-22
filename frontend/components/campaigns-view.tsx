@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Users } from "lucide-react";
 import { api, EMAIL_KEYS, errorText, type Account, type EmailKey, type ListSummary } from "@/lib/api";
 import { accountDraftFromTemplate, type AccountDraft, type Draft, type StepContent } from "@/lib/draft";
 import { formatNumber, senderLabel } from "@/lib/format";
@@ -10,9 +11,8 @@ import { InitialDayHint } from "./account-page";
 import { TestEmail } from "./compose-panel";
 import { LeadsBrowser } from "./leads-browser";
 import { SendPanel } from "./send-panel";
-import { Alert, Button, Spinner, Step } from "./ui";
+import { Alert, Button, EmptyState, PageHeader, selectClass, Spinner, Step } from "./ui";
 
-const selectClass = "rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-800 disabled:bg-zinc-50 disabled:text-zinc-400";
 const NO_EMAIL: StepContent = { subject: "", body: "", attachmentChoice: "none", attachment: null };
 
 /**
@@ -65,7 +65,16 @@ export function CampaignsView({
   const content = saved?.emails?.steps[email] ?? null;
 
   return (
-    <div className="space-y-5">
+    <div className="animate-fade-up space-y-5">
+      {mode === "campaigns" ? (
+        <PageHeader
+          eyebrow="Sending"
+          title="Campaigns"
+          description="Pick the sender and one of its lead files, choose the rows and the email, then review and send."
+        />
+      ) : (
+        <PageHeader eyebrow="Activity" title="History" description="The review step and the campaigns sent from this workspace." />
+      )}
       {mode === "campaigns" && (
         <>
           <CampaignAudience
@@ -102,6 +111,7 @@ export function CampaignsView({
         onDraftChange={onDraftChange}
         rowsVersion={rowsVersion}
         onRowsChanged={onRowsChanged}
+        numbered={mode === "campaigns"}
       />
     </div>
   );
@@ -214,17 +224,21 @@ function CampaignAudience({
             </div>
           )
         ) : accounts.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-zinc-300 px-4 py-8 text-center text-sm text-zinc-600">
-            No sender accounts yet.
-            <div className="mt-3">
-              <Button variant="primary" onClick={onAddSender}>
-                Add a sender account
-              </Button>
-            </div>
+          <div className="rounded-xl border border-dashed border-zinc-300 bg-zinc-50/40">
+            <EmptyState
+              icon={<Users />}
+              title="No sender accounts yet"
+              description="Add the mailbox your campaigns send from to choose its lead files here."
+              action={
+                <Button variant="primary" onClick={onAddSender}>
+                  Add a sender account
+                </Button>
+              }
+            />
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-end gap-3 rounded-lg bg-zinc-50 px-3 py-2.5">
+            <div className="flex flex-wrap items-end gap-3 rounded-xl border border-zinc-200/70 bg-zinc-50/60 px-3.5 py-3">
               <label className="block min-w-0">
                 <span className="mb-1 block text-sm font-medium text-zinc-700">Sender</span>
                 <select value={account?.id ?? ""} onChange={(e) => chooseSender(e.target.value)} className={`${selectClass} w-72 max-w-full`} aria-label="Sender">
@@ -343,13 +357,13 @@ function CampaignEmail({
           </Alert>
         ) : (
           <>
-            <div className="rounded-lg border border-zinc-200 p-4 text-sm">
-              <p className="text-xs uppercase tracking-wide text-zinc-500">
+            <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/40 p-4 text-sm">
+              <p className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
                 {emailLabel(email)} saved for {name}
               </p>
-              <p className="mt-1 font-medium text-zinc-900">{content.subject || <span className="text-zinc-400">No subject</span>}</p>
-              <div className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap text-zinc-700">{content.body}</div>
-              <p className="mt-2 text-xs text-zinc-500">
+              <p className="mt-1.5 font-medium text-zinc-900">{content.subject || <span className="text-zinc-400">No subject</span>}</p>
+              <div className="mt-3 max-h-56 overflow-auto border-t border-zinc-200/70 pt-3 leading-6 whitespace-pre-wrap text-zinc-700">{content.body}</div>
+              <p className="mt-3 text-xs text-zinc-500">
                 Attachment:{" "}
                 {content.attachmentChoice === "none"
                   ? "None"

@@ -2,6 +2,7 @@
 
 import { FormEvent, useState } from "react";
 import { api, errorText, setAccessToken } from "@/lib/api";
+import { Alert, Button, Field, Input } from "./ui";
 
 export function Login() {
   const [username, setUsername] = useState("ifham ansari");
@@ -23,25 +24,28 @@ export function Login() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-zinc-100 px-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-5 rounded-lg border border-zinc-200 bg-white p-6 shadow-sm">
-        <div>
-          <h1 className="text-lg font-semibold text-zinc-900">Cold Outreach</h1>
-          <p className="mt-1 text-sm text-zinc-500">Sign in to continue.</p>
+    <main className="flex min-h-screen items-center justify-center px-4 py-12">
+      <div className="w-full max-w-sm animate-fade-up">
+        <div className="mb-7 flex flex-col items-center text-center">
+          <span className="flex size-12 items-center justify-center rounded-2xl bg-linear-to-br from-indigo-500 to-violet-600 text-base font-bold tracking-tight text-white shadow-brand">
+            CO
+          </span>
+          <h1 className="mt-4 text-xl font-semibold tracking-tight text-zinc-950">Cold Outreach</h1>
+          <p className="mt-1 text-sm text-zinc-500">Sign in to continue to your outbound workspace.</p>
         </div>
-        <label className="block text-sm font-medium text-zinc-700">
-          Username
-          <input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2" />
-        </label>
-        <label className="block text-sm font-medium text-zinc-700">
-          Password
-          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required className="mt-1 w-full rounded-md border border-zinc-300 px-3 py-2" />
-        </label>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button type="submit" disabled={submitting} className="w-full rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-60">
-          {submitting ? "Signing in..." : "Sign in"}
-        </button>
-      </form>
+        <form onSubmit={submit} className="space-y-5 rounded-2xl border border-zinc-200/80 bg-white p-6 shadow-card">
+          <Field label="Username">
+            <Input value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+          </Field>
+          <Field label="Password">
+            <Input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required />
+          </Field>
+          {error && <Alert tone="danger">{error}</Alert>}
+          <Button type="submit" variant="primary" busy={submitting} className="w-full py-2.5">
+            {submitting ? "Signing in..." : "Sign in"}
+          </Button>
+        </form>
+      </div>
     </main>
   );
 }

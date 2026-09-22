@@ -82,7 +82,7 @@ export function TemplateFields({
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => insertPlaceholder(p.tag)}
-                className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50"
+                className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-indigo-700 transition-[background-color,border-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50 active:translate-y-px"
                 title={`Insert ${p.label}`}
               >
                 {p.tag}
@@ -99,7 +99,7 @@ export function TemplateFields({
         />
         <p className="mt-1 text-xs text-zinc-500">
           Plain text; links are made clickable. Use a fallback for empty cells like{" "}
-          <code className="rounded bg-zinc-100 px-1">{"{{business_name|there}}"}</code>.
+          <code className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[0.8em] text-zinc-700">{"{{business_name|there}}"}</code>.
         </p>
       </div>
     </>
@@ -170,7 +170,7 @@ export function AttachmentPicker({ content, onChange }: { content: StepContent; 
   const options = kind ? attachments.filter((a) => a.kind === kind) : [];
 
   return (
-    <div className="space-y-3 rounded-lg border border-zinc-200 p-4">
+    <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm font-medium text-zinc-700">Attachment</span>
         <Segmented
@@ -199,8 +199,8 @@ export function AttachmentPicker({ content, onChange }: { content: StepContent; 
                 <li
                   key={a.id}
                   className={cx(
-                    "flex items-center gap-3 rounded-lg border px-3 py-2",
-                    content.attachment?.id === a.id ? "border-indigo-500 bg-indigo-50/60" : "border-zinc-200",
+                    "flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150",
+                    content.attachment?.id === a.id ? "border-indigo-300 bg-indigo-50/70" : "border-zinc-200 hover:border-zinc-300",
                   )}
                 >
                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">

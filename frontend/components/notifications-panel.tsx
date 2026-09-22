@@ -5,7 +5,7 @@ import { Bell, BellRing, CalendarClock, MailCheck } from "lucide-react";
 import { api, errorText, type CampaignStep, type OutreachIndex } from "@/lib/api";
 import { formatCountdown, formatDateTime, formatNumber, senderLabel } from "@/lib/format";
 import { useServerNow } from "@/lib/sequence";
-import { Alert, Badge, Button, SenderName } from "./ui";
+import { Alert, Badge, Button, Card, cx, EmptyState, PageHeader, SenderName, Skeleton, SkeletonRows, surface } from "./ui";
 
 /** Follow-ups that are ready to send, and the ones coming up, across every outreach email. */
 export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountId: string, review?: CampaignStep) => void }) {
@@ -32,31 +32,37 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
     .sort((a, b) => a.step.nextDueAt!.localeCompare(b.step.nextDueAt!));
 
   return (
-    <div className="space-y-6">
-      <section className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-700">Sequence activity</p>
-          <h2 className="mt-1 text-2xl font-semibold text-zinc-950">Follow-up notifications</h2>
-          <p className="mt-1 text-sm text-zinc-500">Follow-ups are never sent automatically. When one is due, review and send it from its outreach email.</p>
-        </div>
-        <div className="flex items-center gap-2 border border-zinc-200 bg-white px-3 py-2 text-sm">
-          <Bell className="size-4 text-indigo-600" />
-          <span>
-            <b>{ready.length}</b> ready
-          </span>
-        </div>
-      </section>
+    <div className="animate-fade-up space-y-6">
+      <PageHeader
+        eyebrow="Sequence activity"
+        title="Follow-up notifications"
+        description="Follow-ups are never sent automatically. When one is due, review and send it from its outreach email."
+        actions={
+          <div className={cx(surface, "flex items-center gap-2 px-3.5 py-2 text-sm")}>
+            <Bell className="size-4 text-indigo-600" aria-hidden />
+            <span className="text-zinc-600">
+              <b className="font-semibold tabular-nums text-zinc-900">{ready.length}</b> ready
+            </span>
+          </div>
+        }
+      />
       {error && <Alert tone="danger">{error}</Alert>}
 
-      <section className="space-y-2">
+      <section className="space-y-3">
+        {!data && !error && [0, 1].map((row) => <Skeleton key={row} className="h-20 w-full rounded-xl" />)}
         {ready.map(({ account, step, sending }) => (
-          <div key={`${account.id}-${step.step}`} className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
-            <BellRing className="size-5 shrink-0 text-indigo-600" />
+          <div
+            key={`${account.id}-${step.step}`}
+            className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200/80 bg-linear-to-r from-indigo-50 to-violet-50/60 px-4 py-3.5 shadow-card transition-shadow duration-200 ease-out-soft hover:shadow-card-hover"
+          >
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-xs ring-1 ring-indigo-600/10 ring-inset">
+              <BellRing className="size-4.5" />
+            </span>
             <div className="min-w-48 flex-1">
               <p className="text-sm font-medium text-indigo-950">
                 {step.label} is ready to send for {formatNumber(step.ready)} lead{step.ready === 1 ? "" : "s"}.
               </p>
-              <p className="text-xs text-indigo-800/80">{senderLabel(account)}</p>
+              <p className="mt-0.5 text-xs text-indigo-800/80">{senderLabel(account)}</p>
             </div>
             <Button variant="primary" onClick={() => onOpenAccount(account.id, step.step)} disabled={sending} title={sending ? "This email is sending a campaign right now." : undefined}>
               Review & Send {step.label}
@@ -64,24 +70,21 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
           </div>
         ))}
         {data && ready.length === 0 && (
-          <div className="border border-zinc-200 bg-white px-5 py-10 text-center text-sm text-zinc-500">
-            <MailCheck className="mx-auto mb-2 size-5 text-zinc-300" />
-            No follow-ups are ready right now.
+          <div className={surface}>
+            <EmptyState icon={<MailCheck />} title="Nothing to send right now" description="No follow-ups are ready. They appear here as soon as a lead's interval has passed." />
           </div>
         )}
       </section>
 
-      <section className="border border-zinc-200 bg-white">
-        <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-4">
-          <div>
-            <h3 className="text-sm font-semibold text-zinc-900">Coming up</h3>
-            <p className="mt-0.5 text-xs text-zinc-500">Follow-ups waiting for their interval to pass.</p>
-          </div>
-          <CalendarClock className="size-5 text-zinc-400" />
-        </div>
+      <Card
+        title="Coming up"
+        subtitle="Follow-ups waiting for their interval to pass."
+        actions={<CalendarClock className="size-5 text-zinc-400" aria-hidden />}
+        bodyClassName=""
+      >
         <div className="overflow-auto">
           <table className="w-full min-w-180 text-left text-sm">
-            <thead className="bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+            <thead className="bg-zinc-50/80 text-xs font-medium tracking-wide text-zinc-500 uppercase">
               <tr>
                 <th className="px-5 py-3 font-medium">Outreach email</th>
                 <th className="px-4 py-3 font-medium">Step</th>
@@ -91,8 +94,9 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
+              {!data && !error && <SkeletonRows rows={4} columns={5} />}
               {upcoming.map(({ account, step }) => (
-                <tr key={`${account.id}-${step.step}`}>
+                <tr key={`${account.id}-${step.step}`} className="transition-colors duration-150 hover:bg-zinc-50/70">
                   <td className="px-5 py-3">
                     <SenderName account={account} />
                   </td>
@@ -112,15 +116,19 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
               ))}
               {data && upcoming.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-5 py-10 text-center text-zinc-500">
-                    Nothing scheduled. Follow-ups are scheduled when an initial email or follow-up is sent.
+                  <td colSpan={5} className="p-0">
+                    <EmptyState
+                      icon={<CalendarClock />}
+                      title="Nothing scheduled"
+                      description="Follow-ups are scheduled when an initial email or follow-up is sent."
+                    />
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
-      </section>
+      </Card>
     </div>
   );
 }

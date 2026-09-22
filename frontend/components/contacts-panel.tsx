@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { FileUp } from "lucide-react";
 import { api, errorText, type Account, type ListSummary } from "@/lib/api";
 import { formatBytes, formatDateTime, formatNumber, senderLabel } from "@/lib/format";
 import { EMPTY_RANGE, type RangeInput } from "@/lib/range";
 import { LeadsBrowser } from "./leads-browser";
-import { Alert, Badge, Button, cx, ProgressBar, Step, useNotifications } from "./ui";
+import { Alert, Badge, Button, Card, cx, PageHeader, ProgressBar, selectClass, useNotifications } from "./ui";
 
 /** Matches the backend limit; Vercel rejects request bodies over 4.5 MB. */
 const MAX_LIST_BYTES = 4 * 1024 * 1024;
@@ -138,110 +139,116 @@ export function ContactsPanel({
   }
 
   return (
-    <Step
-      number={2}
-      title="Import Leads"
-      description="Each XLSX remains a separate lead file. Upload, assign one sender, then start a campaign for that file."
-      actions={
-        <>
-          {lists.length > 0 && (
-            <select
-              value={listId ?? ""}
-              onChange={(e) => chooseList(lists.find((l) => l.id === e.target.value) ?? null)}
-              className="max-w-56 rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-700"
-              aria-label="Uploaded lists"
-            >
-              {lists.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.fileName} · {formatNumber(l.total)} rows
-                </option>
-              ))}
-            </select>
-          )}
-          <input
-            ref={fileInput}
-            type="file"
-            accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            className="hidden"
-            onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
-          />
-            <Button variant="primary" busy={uploadProgress !== null} onClick={() => fileInput.current?.click()}>
-            Import XLSX
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        {uploadProgress !== null && <ProgressBar value={uploadProgress} />}
-        {error && <Alert tone="danger">{error}</Alert>}
-
-        {!list && uploadProgress === null && (
-          <button
-            type="button"
-            onClick={() => fileInput.current?.click()}
-            className="flex w-full flex-col items-center gap-1 rounded-lg border-2 border-dashed border-zinc-300 px-4 py-10 text-center hover:border-indigo-400 hover:bg-indigo-50/30"
-          >
-            <span className="text-sm font-medium text-zinc-800">Import an XLSX lead file</span>
-            <span className="text-xs text-zinc-500">.xlsx with a header row: Business Name · Location · Email</span>
-          </button>
-        )}
-
-        {list && (
+    <div className="animate-fade-up space-y-6">
+      <PageHeader
+        eyebrow="Pipeline"
+        title="Import leads"
+        description="Each XLSX remains a separate lead file. Upload, assign one sender, then start a campaign for that file."
+        actions={
           <>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-zinc-600">
-              <span className="font-medium text-zinc-900">{list.fileName}</span>
-              <span>{formatNumber(list.total)} rows</span>
-              <span>{formatNumber(list.valid)} valid emails</span>
-              <span className="text-emerald-700">{formatNumber(list.sent)} sent</span>
-              {list.failed > 0 && <span className="text-red-700">{formatNumber(list.failed)} failed</span>}
-              {(list.deleted ?? 0) > 0 && <span className="text-zinc-500">{formatNumber(list.deleted ?? 0)} deleted</span>}
-              <span className="text-xs text-zinc-400">
-                Columns: {list.headers.businessName ?? "—"} / {list.headers.location ?? "—"} / {list.headers.email} · uploaded{" "}
-                {formatDateTime(list.uploadedAt)}
-              </span>
-              <Button size="sm" variant="ghost" className="ml-auto" onClick={removeList}>
-                Delete list
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => {
-                  // The Campaigns page opens on this file's sender.
-                  onSelectSender(accounts.find((account) => account.id === list.assignedSenderId) ?? null);
-                  onStartCampaign();
-                }}
-                disabled={!list.assignedSenderId}
-              >
-                Start campaign
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm">
-              <label className="font-medium text-zinc-700" htmlFor="assigned-sender">Assigned sender</label>
+            {lists.length > 0 && (
               <select
-                id="assigned-sender"
-                value={list.assignedSenderId ?? ""}
-                onChange={(event) => void assignSender(event.target.value)}
-                className="min-w-64 rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-700"
+                value={listId ?? ""}
+                onChange={(e) => chooseList(lists.find((l) => l.id === e.target.value) ?? null)}
+                className={cx(selectClass, "max-w-56")}
+                aria-label="Uploaded lists"
               >
-                <option value="">Select a sender account</option>
-                {accounts.map((account) => <option key={account.id} value={account.id}>{senderLabel(account)}</option>)}
+                {lists.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.fileName} · {formatNumber(l.total)} rows
+                  </option>
+                ))}
               </select>
-              {!list.assignedSenderId && <Badge tone="warning">Sender unavailable</Badge>}
-              {list.assignedSenderId && !accounts.some((account) => account.id === list.assignedSenderId) && <Badge tone="danger">Sender unavailable</Badge>}
-              {list.assignedSenderId && onOpenAccount && accounts.some((account) => account.id === list.assignedSenderId) && (
-                <Button size="sm" variant="secondary" onClick={() => onOpenAccount(list.assignedSenderId!)}>
-                  Open sender page
-                </Button>
-              )}
-              <span className="text-xs text-zinc-500">All initial emails and follow-ups for this file use this SMTP account.</span>
-            </div>
-
-            <LeadsBrowser key={list.id} list={list} rangeInput={rangeInput} onRangeChange={onRangeChange} refreshKey={refreshKey} onListLoaded={listLoaded} canDelete />
+            )}
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              className="hidden"
+              onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
+            />
+            <Button variant="primary" busy={uploadProgress !== null} onClick={() => fileInput.current?.click()}>
+              Import XLSX
+            </Button>
           </>
-        )}
-      </div>
-    </Step>
+        }
+      />
+      <Card>
+        <div className="space-y-4">
+          {uploadProgress !== null && <ProgressBar value={uploadProgress} />}
+          {error && <Alert tone="danger">{error}</Alert>}
+
+          {!list && uploadProgress === null && (
+            <button
+              type="button"
+              onClick={() => fileInput.current?.click()}
+              className="group flex w-full flex-col items-center gap-1 rounded-xl border-2 border-dashed border-zinc-300 bg-zinc-50/40 px-4 py-12 text-center transition-[background-color,border-color] duration-200 ease-out-soft hover:border-indigo-400 hover:bg-indigo-50/40"
+            >
+              <span className="mb-2 flex size-11 items-center justify-center rounded-xl border border-zinc-200 bg-white text-indigo-600 shadow-xs transition-transform duration-200 ease-out-soft group-hover:-translate-y-0.5">
+                <FileUp className="size-5" aria-hidden />
+              </span>
+              <span className="text-sm font-semibold text-zinc-900">Import an XLSX lead file</span>
+              <span className="text-xs text-zinc-500">.xlsx with a header row: Business Name · Location · Email</span>
+            </button>
+          )}
+
+          {list && (
+            <>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-zinc-200/70 bg-zinc-50/60 px-3.5 py-3 text-sm text-zinc-600">
+                <span className="font-medium text-zinc-900">{list.fileName}</span>
+                <span>{formatNumber(list.total)} rows</span>
+                <span>{formatNumber(list.valid)} valid emails</span>
+                <span className="text-emerald-700">{formatNumber(list.sent)} sent</span>
+                {list.failed > 0 && <span className="text-red-700">{formatNumber(list.failed)} failed</span>}
+                {(list.deleted ?? 0) > 0 && <span className="text-zinc-500">{formatNumber(list.deleted ?? 0)} deleted</span>}
+                <span className="text-xs text-zinc-400">
+                  Columns: {list.headers.businessName ?? "—"} / {list.headers.location ?? "—"} / {list.headers.email} · uploaded{" "}
+                  {formatDateTime(list.uploadedAt)}
+                </span>
+                <Button size="sm" variant="ghost" className="ml-auto" onClick={removeList}>
+                  Delete list
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    // The Campaigns page opens on this file's sender.
+                    onSelectSender(accounts.find((account) => account.id === list.assignedSenderId) ?? null);
+                    onStartCampaign();
+                  }}
+                  disabled={!list.assignedSenderId}
+                >
+                  Start campaign
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/70 bg-zinc-50/60 px-3.5 py-3 text-sm">
+                <label className="font-medium text-zinc-700" htmlFor="assigned-sender">Assigned sender</label>
+                <select
+                  id="assigned-sender"
+                  value={list.assignedSenderId ?? ""}
+                  onChange={(event) => void assignSender(event.target.value)}
+                  className={cx(selectClass, "min-w-64")}
+                >
+                  <option value="">Select a sender account</option>
+                  {accounts.map((account) => <option key={account.id} value={account.id}>{senderLabel(account)}</option>)}
+                </select>
+                {!list.assignedSenderId && <Badge tone="warning">Sender unavailable</Badge>}
+                {list.assignedSenderId && !accounts.some((account) => account.id === list.assignedSenderId) && <Badge tone="danger">Sender unavailable</Badge>}
+                {list.assignedSenderId && onOpenAccount && accounts.some((account) => account.id === list.assignedSenderId) && (
+                  <Button size="sm" variant="secondary" onClick={() => onOpenAccount(list.assignedSenderId!)}>
+                    Open sender page
+                  </Button>
+                )}
+                <span className="text-xs text-zinc-500">All initial emails and follow-ups for this file use this SMTP account.</span>
+              </div>
+
+              <LeadsBrowser key={list.id} list={list} rangeInput={rangeInput} onRangeChange={onRangeChange} refreshKey={refreshKey} onListLoaded={listLoaded} canDelete />
+            </>
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -254,7 +261,7 @@ function AssignChoice({ summary, accounts, onChange }: { summary: ListSummary; a
       </p>
       <div className="space-y-1.5">
         {accounts.map((account) => (
-          <label key={account.id} className={cx("flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2", chosen === account.id ? "border-indigo-500 bg-indigo-50/60" : "border-zinc-200")}>
+          <label key={account.id} className={cx("flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150", chosen === account.id ? "border-indigo-300 bg-indigo-50/70" : "border-zinc-200 hover:border-zinc-300")}>
             <input
               type="radio"
               name="assign-file-to"

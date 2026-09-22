@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { MessageCircleReply } from "lucide-react";
+import { BookUser, MessageCircleReply } from "lucide-react";
 import { api, errorText, type Account, type AnalyticsCounts, type LeadAnalytics } from "@/lib/api";
 import { formatNumber, senderLabel } from "@/lib/format";
 import { stepLabel } from "@/lib/sequence";
 import { formatDay, HorizontalBars, Legend, SERIES_COLORS, StackedColumns, type ColumnSeries } from "./charts";
-import { Alert, Button, Segmented, Spinner, cx } from "./ui";
+import { Alert, Button, Card, EmptyState, PageHeader, Segmented, Skeleton, SkeletonLines, SkeletonStats, StatCard, surface, cx } from "./ui";
 
 /** Loaded once; the sending-activity range picks the last 7, 30 or 90 days of it. */
 const MAX_DAYS = 90;
@@ -29,6 +29,10 @@ const REPLY_OUTCOMES = [
   { key: "outOfCampaign", label: "Out from campaign", color: "#eda100" },
   { key: "noOutcome", label: "No outcome yet", color: "#d4d4d8" },
 ] as const;
+
+/** Every table on this page shares one header style. */
+const tableHead = "text-xs font-medium tracking-wide text-zinc-500 uppercase";
+const tableRow = "transition-colors duration-150 hover:bg-zinc-50/70";
 
 /** "42%", or "—" when there is nothing to divide by. */
 function pct(value: number, of: number) {
@@ -58,28 +62,27 @@ export function AnalyticsPage({ onNavigate }: { onNavigate: (view: "leads" | "im
   };
 
   return (
-    <div className="space-y-6">
-      <section>
-        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-700">Insights</p>
-        <h2 className="mt-1 text-2xl font-semibold text-zinc-950">Analytics</h2>
-        <p className="mt-1 max-w-3xl text-sm text-zinc-500">
-          Every number from the dashboard as a count and a percentage, what happened after leads replied, which emails got replies, and results per sender and lead file.
-        </p>
-      </section>
+    <div className="animate-fade-up space-y-7">
+      <PageHeader
+        eyebrow="Insights"
+        title="Analytics"
+        description="Every number from the dashboard as a count and a percentage, what happened after leads replied, which emails got replies, and results per sender and lead file."
+      />
 
       {error && <Alert tone="danger">{error}</Alert>}
-      {!data && !error && (
-        <div className="flex justify-center py-16">
-          <Spinner className="size-5 text-indigo-600" />
-        </div>
-      )}
+      {!data && !error && <AnalyticsSkeleton />}
       {data && data.totals.leads === 0 && (
-        <div className="border border-zinc-200 bg-white px-5 py-12 text-center text-sm text-zinc-500">
-          No leads yet.{" "}
-          <button type="button" className="font-medium text-indigo-700 underline" onClick={() => onNavigate("import")}>
-            Import a lead file
-          </button>{" "}
-          to see analytics.
+        <div className={surface}>
+          <EmptyState
+            icon={<BookUser />}
+            title="No leads yet"
+            description="Import a lead file to see reply rates, sequence performance and results per sender."
+            action={
+              <Button variant="primary" onClick={() => onNavigate("import")}>
+                Import a lead file
+              </Button>
+            }
+          />
         </div>
       )}
       {data && data.totals.leads > 0 && (
@@ -87,7 +90,7 @@ export function AnalyticsPage({ onNavigate }: { onNavigate: (view: "leads" | "im
           <Overview totals={data.totals} />
           <AfterReply data={data} onNavigate={onNavigate} />
           <section className="grid gap-5 lg:grid-cols-2">
-            <Card title="From lead to won" subtitle="Each stage as a count and the share of the stage before it.">
+            <Card title="From lead to won" subtitle="Each stage as a count and the share of the stage before it." bodyClassName="px-4 py-4">
               <HorizontalBars
                 rows={[
                   { label: "Leads", value: data.totals.leads, note: "100%" },
@@ -98,7 +101,11 @@ export function AnalyticsPage({ onNavigate }: { onNavigate: (view: "leads" | "im
                 color={SERIES_COLORS[0]}
               />
             </Card>
-            <Card title="Which email got the reply" subtitle="Replies by the last email the lead had been sent, and their share of all replies.">
+            <Card
+              title="Which email got the reply"
+              subtitle="Replies by the last email the lead had been sent, and their share of all replies."
+              bodyClassName="px-4 py-4"
+            >
               {data.afterReply.replied === 0 ? (
                 <p className="px-1 py-6 text-center text-sm text-zinc-500">No replies yet.</p>
               ) : (
@@ -133,38 +140,38 @@ export function AnalyticsPage({ onNavigate }: { onNavigate: (view: "leads" | "im
   );
 }
 
-function Card({ title, subtitle, actions, children }: { title: string; subtitle: string; actions?: ReactNode; children: ReactNode }) {
+/** A heading above a group of cards. */
+function SectionHeading({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <section className="border border-zinc-200 bg-white">
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
-        <div>
-          <h3 className="text-sm font-semibold text-zinc-900">{title}</h3>
-          <p className="mt-0.5 text-xs text-zinc-500">{subtitle}</p>
-        </div>
-        {actions}
+    <div className="flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h3 className="text-sm font-semibold tracking-tight text-zinc-900">{title}</h3>
+        {description && <p className="mt-0.5 text-xs text-zinc-500">{description}</p>}
       </div>
-      <div className="px-4 py-4">{children}</div>
-    </section>
+      {actions}
+    </div>
   );
 }
 
 function Stat({ label, value, percent, basis }: { label: string; value: number; percent?: string; basis?: string }) {
   return (
-    <div className="border border-zinc-200 bg-white p-4">
-      <p className="text-sm font-medium text-zinc-700">{label}</p>
-      <p className="mt-2 text-2xl font-semibold text-zinc-950">{formatNumber(value)}</p>
-      <p className="mt-1 text-xs text-zinc-500">
-        {percent && <b className="font-semibold text-zinc-800">{percent}</b>} {basis}
-      </p>
-    </div>
+    <StatCard
+      label={label}
+      value={formatNumber(value)}
+      detail={
+        <>
+          {percent && <b className="font-semibold text-zinc-700">{percent}</b>} {basis}
+        </>
+      }
+    />
   );
 }
 
 function Overview({ totals: t }: { totals: AnalyticsCounts }) {
   return (
-    <section className="space-y-2">
-      <h3 className="text-sm font-semibold text-zinc-900">Overview</h3>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+    <section className="space-y-3">
+      <SectionHeading title="Overview" description="Every headline number, with the share it represents." />
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
         <Stat label="Imported leads" value={t.leads} percent={pct(t.invalid, t.leads)} basis="without a valid email" />
         <Stat label="Emailed" value={t.emailed} percent={pct(t.emailed, t.leads)} basis="of leads" />
         <Stat label="Emails sent" value={t.emailsSent} percent={pct(t.followupsSent, t.emailsSent)} basis="were follow-ups" />
@@ -194,26 +201,27 @@ function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (vi
           View leads
         </Button>
       }
+      bodyClassName="px-5 py-5"
     >
-      <div className="grid gap-5 px-1 md:grid-cols-[13rem_1fr]">
+      <div className="grid gap-6 md:grid-cols-[13rem_1fr]">
         <div className="flex items-start gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center bg-indigo-50 text-indigo-700">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-indigo-600/15 ring-inset">
             <MessageCircleReply className="size-5" />
           </span>
           <div>
-            <p className="text-3xl font-semibold text-zinc-950">{formatNumber(r.replied)}</p>
-            <p className="text-sm font-medium text-zinc-700">Replied</p>
-            <p className="mt-1 text-xs text-zinc-500">
-              <b className="font-semibold text-zinc-800">{pct(r.replied, data.totals.emailed)}</b> reply rate, of {formatNumber(data.totals.emailed)} emailed leads
+            <p className="text-3xl leading-none font-semibold tracking-tight text-zinc-950 tabular-nums">{formatNumber(r.replied)}</p>
+            <p className="mt-1.5 text-sm font-medium text-zinc-700">Replied</p>
+            <p className="mt-1 text-xs leading-5 text-zinc-500">
+              <b className="font-semibold text-zinc-700">{pct(r.replied, data.totals.emailed)}</b> reply rate, of {formatNumber(data.totals.emailed)} emailed leads
             </p>
           </div>
         </div>
 
         {r.replied === 0 ? (
-          <p className="self-center text-sm text-zinc-500">No leads are marked Replied yet. Mark replies on the Leads page to see what happens after them.</p>
+          <p className="self-center text-sm leading-6 text-zinc-500">No leads are marked Replied yet. Mark replies on the Leads page to see what happens after them.</p>
         ) : (
           <div className="min-w-0 space-y-3">
-            <p className="text-sm text-zinc-800">
+            <p className="text-sm leading-6 text-zinc-700">
               Of the {formatNumber(r.replied)} lead{r.replied === 1 ? "" : "s"} that replied:{" "}
               {parts
                 .filter((p) => p.key !== "noOutcome")
@@ -221,7 +229,7 @@ function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (vi
                 .join(", ")}
               {r.noOutcome > 0 && `, and ${pct(r.noOutcome, r.replied)} with no outcome yet`}.
             </p>
-            <div className="flex h-6 w-full gap-0.5 overflow-hidden rounded-[4px]" role="img" aria-label={parts.map((p) => `${p.label} ${pct(p.value, r.replied)}`).join(", ")}>
+            <div className="flex h-6 w-full gap-0.5 overflow-hidden rounded-md" role="img" aria-label={parts.map((p) => `${p.label} ${pct(p.value, r.replied)}`).join(", ")}>
               {shown.map((p) => (
                 <div key={p.key} className="h-full" style={{ flexGrow: p.value, backgroundColor: p.color }} title={`${p.label}: ${formatNumber(p.value)} (${pct(p.value, r.replied)})`} />
               ))}
@@ -230,7 +238,7 @@ function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (vi
               {parts.map((p) => (
                 <li key={p.key} className="border-l-2 pl-2.5" style={{ borderColor: p.color }}>
                   <p className="text-xs text-zinc-500">{p.label}</p>
-                  <p className="text-lg font-semibold text-zinc-950">
+                  <p className="text-lg font-semibold text-zinc-950 tabular-nums">
                     {pct(p.value, r.replied)}
                     <span className="ml-1.5 text-sm font-normal text-zinc-500">{formatNumber(p.value)}</span>
                   </p>
@@ -241,7 +249,7 @@ function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (vi
         )}
       </div>
       {r.outcomeWithoutReply > 0 && (
-        <p className="mt-4 px-1 text-xs text-amber-700">
+        <p className="mt-4 text-xs leading-5 text-amber-700">
           {formatNumber(r.outcomeWithoutReply)} lead{r.outcomeWithoutReply === 1 ? " has" : "s have"} an outcome (Won, Conversation or Lost) but {r.outcomeWithoutReply === 1 ? "isn’t" : "aren’t"} marked Replied, so{" "}
           {r.outcomeWithoutReply === 1 ? "it isn’t" : "they aren’t"} counted here. Mark {r.outcomeWithoutReply === 1 ? "it" : "them"} Replied on the Leads page to include {r.outcomeWithoutReply === 1 ? "it" : "them"}.
         </p>
@@ -252,26 +260,30 @@ function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (vi
 
 function SequenceTable({ data }: { data: LeadAnalytics }) {
   return (
-    <Card title="Email sequence" subtitle="How many leads got each email, the share of emailed leads, how many went on from the step before, and failed sends.">
+    <Card
+      title="Email sequence"
+      subtitle="How many leads got each email, the share of emailed leads, how many went on from the step before, and failed sends."
+      bodyClassName="px-4 py-2"
+    >
       <div className="overflow-auto">
         <table className="w-full min-w-150 text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-zinc-500">
+          <thead className={tableHead}>
             <tr className="border-b border-zinc-100">
-              <th className="px-2 py-2 font-medium">Email</th>
-              <th className="px-2 py-2 text-right font-medium">Leads sent</th>
-              <th className="px-2 py-2 text-right font-medium">Of emailed leads</th>
-              <th className="px-2 py-2 text-right font-medium">Of the step before</th>
-              <th className="px-2 py-2 text-right font-medium">Failed</th>
+              <th className="px-2 py-2.5 font-medium">Email</th>
+              <th className="px-2 py-2.5 text-right font-medium">Leads sent</th>
+              <th className="px-2 py-2.5 text-right font-medium">Of emailed leads</th>
+              <th className="px-2 py-2.5 text-right font-medium">Of the step before</th>
+              <th className="px-2 py-2.5 text-right font-medium">Failed</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 tabular-nums">
             {data.steps.map((step, i) => (
-              <tr key={step.step}>
-                <td className="px-2 py-2 font-medium text-zinc-900">{stepLabel(step.step)}</td>
-                <td className="px-2 py-2 text-right text-zinc-900">{formatNumber(step.sent)}</td>
-                <td className="px-2 py-2 text-right text-zinc-700">{pct(step.sent, data.totals.emailed)}</td>
-                <td className="px-2 py-2 text-right text-zinc-700">{i === 0 ? <span className="text-zinc-400">—</span> : pct(step.sent, data.steps[i - 1].sent)}</td>
-                <td className={cx("px-2 py-2 text-right", step.failed ? "text-red-700" : "text-zinc-400")}>{formatNumber(step.failed)}</td>
+              <tr key={step.step} className={tableRow}>
+                <td className="px-2 py-2.5 font-medium text-zinc-900">{stepLabel(step.step)}</td>
+                <td className="px-2 py-2.5 text-right text-zinc-900">{formatNumber(step.sent)}</td>
+                <td className="px-2 py-2.5 text-right text-zinc-700">{pct(step.sent, data.totals.emailed)}</td>
+                <td className="px-2 py-2.5 text-right text-zinc-700">{i === 0 ? <span className="text-zinc-400">—</span> : pct(step.sent, data.steps[i - 1].sent)}</td>
+                <td className={cx("px-2 py-2.5 text-right", step.failed ? "text-red-700" : "text-zinc-400")}>{formatNumber(step.failed)}</td>
               </tr>
             ))}
           </tbody>
@@ -290,19 +302,20 @@ function SendingActivity({ data, range, onRangeChange }: { data: LeadAnalytics; 
   const busiestTotal = busiest.initial + busiest.followups;
   return (
     <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-zinc-900">Sending activity</h3>
-        <Segmented value={range} onChange={onRangeChange} options={RANGES.map((value) => ({ value, label: `Last ${value} days` }))} />
-      </div>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <SectionHeading
+        title="Sending activity"
+        description="Emails sent over the chosen window."
+        actions={<Segmented value={range} onChange={onRangeChange} options={RANGES.map((value) => ({ value, label: `Last ${value} days` }))} />}
+      />
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
         <Stat label="Emails sent" value={initial + followups} basis={`in the last ${range} days`} />
         <Stat label="Initial emails" value={initial} percent={pct(initial, initial + followups)} basis="of emails sent" />
         <Stat label="Follow-ups" value={followups} percent={pct(followups, initial + followups)} basis="of emails sent" />
-        <div className="border border-zinc-200 bg-white p-4">
-          <p className="text-sm font-medium text-zinc-700">Daily average</p>
-          <p className="mt-2 text-2xl font-semibold text-zinc-950">{((initial + followups) / days.length).toFixed(1)}</p>
-          <p className="mt-1 text-xs text-zinc-500">{busiestTotal ? `Busiest day ${formatDay(busiest.date)}: ${formatNumber(busiestTotal)}` : "No emails in this range"}</p>
-        </div>
+        <StatCard
+          label="Daily average"
+          value={((initial + followups) / days.length).toFixed(1)}
+          detail={busiestTotal ? `Busiest day ${formatDay(busiest.date)}: ${formatNumber(busiestTotal)}` : "No emails in this range"}
+        />
       </div>
       <Card
         title={`Emails sent per day, last ${range} days`}
@@ -315,25 +328,26 @@ function SendingActivity({ data, range, onRangeChange }: { data: LeadAnalytics; 
             </Button>
           </div>
         }
+        bodyClassName="px-5 py-5"
       >
         {table ? (
           <div className="max-h-72 overflow-auto rounded-lg border border-zinc-200">
             <table className="w-full text-left text-sm">
-              <thead className="sticky top-0 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+              <thead className={cx("sticky top-0 bg-zinc-50/95 backdrop-blur", tableHead)}>
                 <tr>
-                  <th className="px-3 py-2 font-medium">Day</th>
-                  <th className="px-3 py-2 text-right font-medium">Initial emails</th>
-                  <th className="px-3 py-2 text-right font-medium">Follow-ups</th>
-                  <th className="px-3 py-2 text-right font-medium">Total</th>
+                  <th className="px-3 py-2.5 font-medium">Day</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Initial emails</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Follow-ups</th>
+                  <th className="px-3 py-2.5 text-right font-medium">Total</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100 tabular-nums">
                 {[...days].reverse().map((day) => (
-                  <tr key={day.date}>
-                    <td className="px-3 py-1.5 text-zinc-700">{formatDay(day.date)}</td>
-                    <td className="px-3 py-1.5 text-right text-zinc-700">{formatNumber(day.initial)}</td>
-                    <td className="px-3 py-1.5 text-right text-zinc-700">{formatNumber(day.followups)}</td>
-                    <td className="px-3 py-1.5 text-right font-medium text-zinc-900">{formatNumber(day.initial + day.followups)}</td>
+                  <tr key={day.date} className={tableRow}>
+                    <td className="px-3 py-2 text-zinc-700">{formatDay(day.date)}</td>
+                    <td className="px-3 py-2 text-right text-zinc-700">{formatNumber(day.initial)}</td>
+                    <td className="px-3 py-2 text-right text-zinc-700">{formatNumber(day.followups)}</td>
+                    <td className="px-3 py-2 text-right font-medium text-zinc-900">{formatNumber(day.initial + day.followups)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -342,9 +356,7 @@ function SendingActivity({ data, range, onRangeChange }: { data: LeadAnalytics; 
         ) : initial + followups === 0 ? (
           <p className="px-1 py-10 text-center text-sm text-zinc-500">No emails were sent in the last {range} days.</p>
         ) : (
-          <div className="px-1">
-            <StackedColumns key={range} data={days} series={DAILY_SERIES} label={`Emails sent per day, last ${range} days`} />
-          </div>
+          <StackedColumns key={range} data={days} series={DAILY_SERIES} label={`Emails sent per day, last ${range} days`} />
         )}
       </Card>
     </section>
@@ -354,7 +366,7 @@ function SendingActivity({ data, range, onRangeChange }: { data: LeadAnalytics; 
 /** A count with its share underneath, in a table cell. */
 function Cell({ value, of }: { value: number; of?: number }) {
   return (
-    <td className="px-2 py-2 text-right align-top">
+    <td className="px-2 py-2.5 text-right align-top">
       <span className="text-zinc-900">{formatNumber(value)}</span>
       {of !== undefined && <span className="block text-xs text-zinc-500">{pct(value, of)}</span>}
     </td>
@@ -373,26 +385,26 @@ function BreakdownTable({
   rows: { key: string; name: string; detail: string; counts: AnalyticsCounts }[];
 }) {
   return (
-    <Card title={title} subtitle={subtitle}>
+    <Card title={title} subtitle={subtitle} bodyClassName="px-4 py-2">
       <div className="overflow-auto">
         <table className="w-full min-w-200 text-left text-sm">
-          <thead className="text-xs uppercase tracking-wide text-zinc-500">
+          <thead className={tableHead}>
             <tr className="border-b border-zinc-100">
-              <th className="px-2 py-2 font-medium">{firstColumn}</th>
-              <th className="px-2 py-2 text-right font-medium">Leads</th>
-              <th className="px-2 py-2 text-right font-medium">Emailed</th>
-              <th className="px-2 py-2 text-right font-medium">Follow-ups sent</th>
-              <th className="px-2 py-2 text-right font-medium">Replied</th>
-              <th className="px-2 py-2 text-right font-medium">Won</th>
-              <th className="px-2 py-2 text-right font-medium">Conversation</th>
-              <th className="px-2 py-2 text-right font-medium">Lost</th>
-              <th className="px-2 py-2 text-right font-medium">Failed</th>
+              <th className="px-2 py-2.5 font-medium">{firstColumn}</th>
+              <th className="px-2 py-2.5 text-right font-medium">Leads</th>
+              <th className="px-2 py-2.5 text-right font-medium">Emailed</th>
+              <th className="px-2 py-2.5 text-right font-medium">Follow-ups sent</th>
+              <th className="px-2 py-2.5 text-right font-medium">Replied</th>
+              <th className="px-2 py-2.5 text-right font-medium">Won</th>
+              <th className="px-2 py-2.5 text-right font-medium">Conversation</th>
+              <th className="px-2 py-2.5 text-right font-medium">Lost</th>
+              <th className="px-2 py-2.5 text-right font-medium">Failed</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 tabular-nums">
             {rows.map(({ key, name, detail, counts: c }) => (
-              <tr key={key}>
-                <td className="max-w-64 px-2 py-2 align-top">
+              <tr key={key} className={tableRow}>
+                <td className="max-w-64 px-2 py-2.5 align-top">
                   <p className="truncate font-medium text-zinc-900" title={name}>
                     {name}
                   </p>
@@ -414,5 +426,41 @@ function BreakdownTable({
         </table>
       </div>
     </Card>
+  );
+}
+
+/** Stands in for the whole page while the analytics load. */
+function AnalyticsSkeleton() {
+  return (
+    <div className="space-y-7">
+      <section className="space-y-3">
+        <Skeleton className="h-3.5 w-28" />
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-5">
+          <SkeletonStats count={5} />
+        </div>
+      </section>
+      <div className={cx(surface, "overflow-hidden")}>
+        <div className="space-y-2 border-b border-zinc-100 px-5 py-4">
+          <Skeleton className="h-3.5 w-36" />
+          <Skeleton className="h-2.5 w-72" />
+        </div>
+        <div className="px-5 py-5">
+          <SkeletonLines rows={4} />
+        </div>
+      </div>
+      <section className="grid gap-5 lg:grid-cols-2">
+        {[0, 1].map((panel) => (
+          <div key={panel} className={cx(surface, "overflow-hidden")}>
+            <div className="space-y-2 border-b border-zinc-100 px-5 py-4">
+              <Skeleton className="h-3.5 w-44" />
+              <Skeleton className="h-2.5 w-56" />
+            </div>
+            <div className="px-5 py-5">
+              <SkeletonLines rows={4} />
+            </div>
+          </div>
+        ))}
+      </section>
+    </div>
   );
 }

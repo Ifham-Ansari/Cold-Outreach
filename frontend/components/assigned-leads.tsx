@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, FileSpreadsheet } from "lucide-react";
 import {
   api,
   CAMPAIGN_STEPS,
@@ -13,7 +13,7 @@ import {
 } from "@/lib/api";
 import { formatCountdown, formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { LEAD_STATE_TONE, stepLabel } from "@/lib/sequence";
-import { Alert, Badge, Button, Spinner } from "./ui";
+import { Alert, Badge, Button, cx, EmptyState, selectClass, SkeletonRows, Spinner, surface } from "./ui";
 
 const PAGE_SIZE = 100;
 
@@ -43,7 +43,7 @@ export function AssignedLeads({
 
   const totalLeads = data.files.reduce((total, f) => total + f.total, 0);
   return (
-    <section className="rounded-xl border border-zinc-200 bg-white shadow-sm">
+    <section className={cx(surface, "overflow-hidden")}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
         <div>
           <h3 className="text-base font-semibold text-zinc-900">Assigned lead files</h3>
@@ -54,11 +54,16 @@ export function AssignedLeads({
         <Button onClick={onImport}>Import or assign a file</Button>
       </header>
       {data.files.length === 0 ? (
-        <p className="px-5 py-12 text-center text-sm text-zinc-500">No lead files are assigned to this email yet.</p>
+        <EmptyState
+          icon={<FileSpreadsheet />}
+          title="No lead files assigned"
+          description="Assign a lead file to this outreach email to start its sequence."
+          action={<Button onClick={onImport}>Import or assign a file</Button>}
+        />
       ) : (
         <div className="overflow-auto">
           <table className="w-full min-w-220 text-left text-sm">
-            <thead className="bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+            <thead className="bg-zinc-50/80 text-xs font-medium tracking-wide text-zinc-500 uppercase">
               <tr>
                 <th className="px-5 py-3 font-medium">Lead file</th>
                 <th className="px-4 py-3 font-medium">Area</th>
@@ -73,7 +78,7 @@ export function AssignedLeads({
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {data.files.map((f) => (
-                <tr key={f.id} onClick={() => setFileId(f.id)} className="cursor-pointer hover:bg-zinc-50">
+                <tr key={f.id} onClick={() => setFileId(f.id)} className="cursor-pointer transition-colors duration-150 hover:bg-zinc-50/70">
                   <td className="max-w-64 px-5 py-3">
                     <p className="truncate font-medium text-zinc-900">{f.fileName}</p>
                     <p className="text-xs text-zinc-500">Uploaded {formatDate(f.uploadedAt)}</p>
@@ -158,10 +163,14 @@ function FileLeads({
 
   const summary = data?.file ?? file;
   return (
-    <section className="rounded-xl border border-zinc-200 bg-white shadow-sm">
+    <section className={cx(surface, "overflow-hidden")}>
       <header className="border-b border-zinc-100 px-5 py-4">
-        <button type="button" onClick={onBack} className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-800">
-          <ArrowLeft className="size-3.5" /> All assigned files
+        <button
+          type="button"
+          onClick={onBack}
+          className="group -ml-2 mb-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-500 transition-colors duration-150 hover:bg-zinc-100/80 hover:text-zinc-800"
+        >
+          <ArrowLeft className="size-3.5 transition-transform duration-200 ease-out-soft group-hover:-translate-x-0.5" /> All assigned files
         </button>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <h3 className="text-base font-semibold text-zinc-900">{summary.fileName}</h3>
@@ -179,12 +188,12 @@ function FileLeads({
       )}
       <div className="relative max-h-160 overflow-auto">
         {loading && (
-          <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/60 pt-16">
+          <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/65 pt-16 backdrop-blur-[1px]">
             <Spinner className="size-5 text-indigo-600" />
           </div>
         )}
         <table className="w-full min-w-240 text-left text-sm">
-          <thead className="sticky top-0 z-10 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+          <thead className="sticky top-0 z-10 bg-zinc-50/95 text-xs font-medium tracking-wide text-zinc-500 uppercase backdrop-blur">
             <tr>
               <th className="w-12 px-3 py-2 font-medium">#</th>
               <th className="px-3 py-2 font-medium">Lead</th>
@@ -199,8 +208,9 @@ function FileLeads({
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
+            {!data && !error && <SkeletonRows rows={8} columns={11} />}
             {(data?.file.id === file.id ? data.rows : []).map((row) => (
-              <tr key={row.row}>
+              <tr key={row.row} className="transition-colors duration-150 hover:bg-zinc-50/70">
                 <td className="px-3 py-2 tabular-nums text-zinc-400">{row.row}</td>
                 <td className="max-w-52 px-3 py-2">
                   <p className="truncate text-zinc-900" title={row.businessName}>
@@ -233,7 +243,7 @@ function FileLeads({
                     value={row.status === "replied" || row.status === "unsubscribed" ? row.status : "active"}
                     onChange={(e) => void setFollowups(row.row, e.target.value)}
                     disabled={!row.valid}
-                    className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-700 disabled:opacity-50"
+                    className={cx(selectClass, "py-1 text-xs")}
                     aria-label={`Follow-ups for ${row.email}`}
                   >
                     <option value="active">Active</option>

@@ -7,7 +7,7 @@ import type { Draft } from "@/lib/draft";
 import { formatBytes, formatDateTime, formatDuration, formatNumber, senderLabel } from "@/lib/format";
 import type { RowRange } from "@/lib/range";
 import { campaignScope, emailLabel, inSentence, stepOfEmail } from "@/lib/sequence";
-import { Alert, Badge, Button, cx, Input, ProgressBar, Step, useNotifications } from "./ui";
+import { Alert, Badge, Button, Card, cx, Input, ProgressBar, Step, useNotifications } from "./ui";
 
 export const STATUS: Record<CampaignStatus, { label: string; tone: "info" | "success" | "neutral" | "danger" | "warning" }> = {
   scheduled: { label: "Scheduled", tone: "neutral" },
@@ -18,6 +18,8 @@ export const STATUS: Record<CampaignStatus, { label: string; tone: "info" | "suc
   stopped: { label: "Stopped", tone: "danger" },
   interrupted: { label: "Interrupted", tone: "warning" },
 };
+
+const REVIEW_HINT = "Emails go out one by one with a pause in between, so your mailbox isn’t flagged.";
 
 /** How many rows of the range get the email, and why the others are skipped. */
 interface RangeCheck {
@@ -36,6 +38,7 @@ export function SendPanel({
   onDraftChange,
   rowsVersion,
   onRowsChanged,
+  numbered = true,
 }: {
   account: Account | null;
   list: ListSummary | null;
@@ -48,6 +51,8 @@ export function SendPanel({
   onDraftChange: (patch: Partial<Draft>) => void;
   rowsVersion: number;
   onRowsChanged: () => void;
+  /** The Campaigns page shows this as step 3 of the flow; the History page shows it on its own. */
+  numbered?: boolean;
 }) {
   const { confirm, toast } = useNotifications();
   const [stats, setStats] = useState<{ key: string; value: RangeCheck | null; error: string | null } | null>(null);
@@ -220,137 +225,145 @@ export function SendPanel({
     }
   }
 
-  return (
-    <Step number={3} title="Review & send" description="Emails go out one by one with a pause in between, so your mailbox isn’t flagged.">
-      <div className="space-y-5">
-        <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-          <Summary label="From">{account ? senderLabel(account) : <Missing />}</Summary>
-          <Summary label="Email">{emailLabel(email)}</Summary>
-          <Summary label="Recipients">
-            {list && range ? (
-              <>
-                Rows {formatNumber(range.from)}–{formatNumber(range.to)} of {list.fileName}
-              </>
-            ) : (
-              <Missing />
-            )}
-          </Summary>
-          <Summary label="Will be emailed">
-            {currentStats?.value ? (
-              <span>
-                <span className="font-semibold text-zinc-900">{formatNumber(currentStats.value.toSend)}</span>
-                {currentStats.value.total !== currentStats.value.toSend && (
-                  <span className="text-zinc-500"> · skipping {currentStats.value.skipped.join(", ")}</span>
-                )}
-              </span>
-            ) : currentStats?.error ? (
-              <span className="text-red-600">{currentStats.error}</span>
-            ) : (
-              <Missing />
-            )}
-          </Summary>
-          <Summary label="Attachment">
-            {attachment ? (
-              <>
-                {attachment.originalName} <span className="text-zinc-500">({formatBytes(attachment.size)})</span>
-              </>
-            ) : (
-              <span className="text-zinc-500">None</span>
-            )}
-          </Summary>
-          <Summary label="Subject">
-            <span className="line-clamp-1">{draft.subject || <Missing />}</span>
-          </Summary>
-          <Summary label="Estimated time">
-            {toSend ? `≈ ${formatDuration(toSend * draft.delaySeconds)} + upload time per email` : <Missing />}
-          </Summary>
-        </dl>
-
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm">
-          <label className="flex items-center gap-2">
-            <span className="text-zinc-700">Wait</span>
-            <Input
-              type="number"
-              min={5}
-              max={600}
-              value={Number.isFinite(draft.delaySeconds) ? draft.delaySeconds : ""}
-              onChange={(e) => onDraftChange({ delaySeconds: e.target.valueAsNumber })}
-              className="w-20"
-            />
-            <span className="text-zinc-700">seconds between emails</span>
-          </label>
-          {initial ? (
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={draft.skipAlreadySent}
-                onChange={(e) => onDraftChange({ skipAlreadySent: e.target.checked })}
-                className="size-4 accent-indigo-600"
-              />
-              <span className="text-zinc-700">Skip businesses already emailed from this list</span>
-            </label>
+  const review = (
+    <div className="space-y-5">
+      <dl className="grid gap-x-6 gap-y-4 rounded-xl border border-zinc-200/70 bg-zinc-50/40 px-4 py-4 text-sm sm:grid-cols-2">
+        <Summary label="From">{account ? senderLabel(account) : <Missing />}</Summary>
+        <Summary label="Email">{emailLabel(email)}</Summary>
+        <Summary label="Recipients">
+          {list && range ? (
+            <>
+              Rows {formatNumber(range.from)}–{formatNumber(range.to)} of {list.fileName}
+            </>
           ) : (
-            <span className="text-zinc-600">Only leads due for the {label} get it; nobody gets it twice.</span>
+            <Missing />
           )}
-        </div>
+        </Summary>
+        <Summary label="Will be emailed">
+          {currentStats?.value ? (
+            <span>
+              <span className="font-semibold text-zinc-900">{formatNumber(currentStats.value.toSend)}</span>
+              {currentStats.value.total !== currentStats.value.toSend && (
+                <span className="text-zinc-500"> · skipping {currentStats.value.skipped.join(", ")}</span>
+              )}
+            </span>
+          ) : currentStats?.error ? (
+            <span className="text-red-600">{currentStats.error}</span>
+          ) : (
+            <Missing />
+          )}
+        </Summary>
+        <Summary label="Attachment">
+          {attachment ? (
+            <>
+              {attachment.originalName} <span className="text-zinc-500">({formatBytes(attachment.size)})</span>
+            </>
+          ) : (
+            <span className="text-zinc-500">None</span>
+          )}
+        </Summary>
+        <Summary label="Subject">
+          <span className="line-clamp-1">{draft.subject || <Missing />}</span>
+        </Summary>
+        <Summary label="Estimated time">
+          {toSend ? `≈ ${formatDuration(toSend * draft.delaySeconds)} + upload time per email` : <Missing />}
+        </Summary>
+      </dl>
 
-        {account?.provider === "gmail" && toSend !== null && toSend > 400 && (
-          <Alert tone="warning">
-            Gmail allows about 500 emails a day (2,000 on Google Workspace). Sending more gets the account blocked for 24 hours — split this into smaller ranges.
-          </Alert>
-        )}
-        {toSend !== null && toSend > 100 && (
-          <Alert tone="info">
-            Large batches from a mailbox that doesn’t usually send much tend to land in spam. Consider starting with 30–50 a day and increasing gradually.
-          </Alert>
-        )}
-        {startError && <Alert tone="danger">{startError}</Alert>}
-
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" onClick={start} busy={starting} disabled={Boolean(blocker)} className="px-5 py-2.5">
-            {toSend ? `Send ${formatNumber(toSend)} emails` : "Send emails"}
-          </Button>
-          {blocker && <span className="text-sm text-zinc-500">{blocker}</span>}
-        </div>
-
-        {active && <CampaignProgress campaign={active} onCancel={() => cancel(active)} />}
-
-        {campaigns.length > 0 && (
-          <div>
-            <h3 className="mb-2 text-sm font-medium text-zinc-700">Recent campaigns</h3>
-            <ul className="divide-y divide-zinc-100 rounded-lg border border-zinc-200">
-              {campaigns.slice(0, 8).map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => setActiveId(c.id)}
-                    className={cx(
-                      "flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2 text-left text-sm hover:bg-zinc-50",
-                      c.id === activeId && "bg-indigo-50/50",
-                    )}
-                  >
-                    <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}</Badge>
-                    <span className="text-zinc-800">{campaignScope(c)}</span>
-                    <span className="text-zinc-500">{c.accountEmail}</span>
-                    <span className="ml-auto text-xs text-zinc-500">
-                      {c.sent} sent · {c.failed} failed · {formatDateTime(c.createdAt)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-xl border border-zinc-200/70 bg-zinc-50/60 px-3.5 py-3 text-sm">
+        <label className="flex items-center gap-2">
+          <span className="text-zinc-700">Wait</span>
+          <Input
+            type="number"
+            min={5}
+            max={600}
+            value={Number.isFinite(draft.delaySeconds) ? draft.delaySeconds : ""}
+            onChange={(e) => onDraftChange({ delaySeconds: e.target.valueAsNumber })}
+            className="w-20"
+          />
+          <span className="text-zinc-700">seconds between emails</span>
+        </label>
+        {initial ? (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={draft.skipAlreadySent}
+              onChange={(e) => onDraftChange({ skipAlreadySent: e.target.checked })}
+              className="size-4 accent-indigo-600"
+            />
+            <span className="text-zinc-700">Skip businesses already emailed from this list</span>
+          </label>
+        ) : (
+          <span className="text-zinc-600">Only leads due for the {label} get it; nobody gets it twice.</span>
         )}
       </div>
+
+      {account?.provider === "gmail" && toSend !== null && toSend > 400 && (
+        <Alert tone="warning">
+          Gmail allows about 500 emails a day (2,000 on Google Workspace). Sending more gets the account blocked for 24 hours — split this into smaller ranges.
+        </Alert>
+      )}
+      {toSend !== null && toSend > 100 && (
+        <Alert tone="info">
+          Large batches from a mailbox that doesn’t usually send much tend to land in spam. Consider starting with 30–50 a day and increasing gradually.
+        </Alert>
+      )}
+      {startError && <Alert tone="danger">{startError}</Alert>}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" onClick={start} busy={starting} disabled={Boolean(blocker)} className="px-5 py-2.5">
+          {toSend ? `Send ${formatNumber(toSend)} emails` : "Send emails"}
+        </Button>
+        {blocker && <span className="text-sm text-zinc-500">{blocker}</span>}
+      </div>
+
+      {active && <CampaignProgress campaign={active} onCancel={() => cancel(active)} />}
+
+      {campaigns.length > 0 && (
+        <div>
+          <h3 className="mb-2 text-sm font-semibold tracking-tight text-zinc-900">Recent campaigns</h3>
+          <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200">
+            {campaigns.slice(0, 8).map((c) => (
+              <li key={c.id}>
+                <button
+                  type="button"
+                  onClick={() => setActiveId(c.id)}
+                  className={cx(
+                    "flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-2.5 text-left text-sm transition-colors duration-150 hover:bg-zinc-50/70",
+                    c.id === activeId && "bg-indigo-50/60 hover:bg-indigo-50",
+                  )}
+                >
+                  <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}</Badge>
+                  <span className="text-zinc-800">{campaignScope(c)}</span>
+                  <span className="text-zinc-500">{c.accountEmail}</span>
+                  <span className="ml-auto text-xs text-zinc-500">
+                    {c.sent} sent · {c.failed} failed · {formatDateTime(c.createdAt)}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+
+  return numbered ? (
+    <Step number={3} title="Review & send" description={REVIEW_HINT}>
+      {review}
     </Step>
+  ) : (
+    <Card title="Review & send" subtitle={REVIEW_HINT}>
+      {review}
+    </Card>
   );
 }
 
 function Summary({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs uppercase tracking-wide text-zinc-500">{label}</dt>
-      <dd className="mt-0.5 truncate text-zinc-800">{children}</dd>
+      <dt className="text-xs font-medium tracking-wide text-zinc-500 uppercase">{label}</dt>
+      <dd className="mt-1 truncate text-zinc-800">{children}</dd>
     </div>
   );
 }
@@ -374,7 +387,7 @@ export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; o
   const log = [...(campaign.log ?? [])].reverse();
 
   return (
-    <div className="space-y-3 rounded-lg border border-zinc-200 p-4">
+    <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-3">
         <Badge tone={STATUS[campaign.status].tone}>{STATUS[campaign.status].label}</Badge>
         <span className="text-sm text-zinc-700">
@@ -424,9 +437,9 @@ export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; o
       {campaign.error && <Alert tone={campaign.status === "interrupted" ? "warning" : "danger"}>{campaign.error}</Alert>}
 
       {log.length > 0 && (
-        <div className="max-h-72 overflow-auto rounded-md border border-zinc-100">
+        <div className="max-h-72 overflow-auto rounded-lg border border-zinc-200">
           <table className="w-full min-w-140 text-left text-xs">
-            <thead className="sticky top-0 bg-zinc-50 text-zinc-500">
+            <thead className="sticky top-0 bg-zinc-50/95 font-medium text-zinc-500 backdrop-blur">
               <tr>
                 <th className="px-2 py-1.5 font-medium">Row</th>
                 <th className="px-2 py-1.5 font-medium">Business</th>

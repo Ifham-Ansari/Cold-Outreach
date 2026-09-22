@@ -5,7 +5,7 @@ import { Search, Trash2 } from "lucide-react";
 import { api, errorText, LEAD_STAGES, type ContactRow, type ContactsPage, type LeadStage, type ListSummary } from "@/lib/api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { EMPTY_RANGE, parseRange, toRangeInput, type RangeInput } from "@/lib/range";
-import { Alert, Badge, Button, cx, Input, Spinner, useNotifications } from "./ui";
+import { Alert, Badge, Button, cx, EmptyState, Input, selectClass, SkeletonRows, Spinner, useNotifications } from "./ui";
 
 const PAGE_SIZE = 100;
 const SEARCH_DELAY_MS = 300;
@@ -180,7 +180,7 @@ export function LeadsBrowser({
         }
         nextLabel={range ? `Next ${formatNumber(batchSize)} rows` : `First ${Math.min(total, PAGE_SIZE)} rows`}
       />
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs leading-5 text-zinc-500">
         {anchor !== null
           ? `Start set to row ${anchor}. Now click the last row you want to email.`
           : "Tip: click a row to set the start, then click another row (on any page) to set the end."}
@@ -188,20 +188,20 @@ export function LeadsBrowser({
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
           <Input
             type="search"
             value={search}
             onChange={(e) => changeSearch(e.target.value)}
             placeholder="Search by name or email"
-            className="w-full pl-8"
+            className="w-full pl-9"
             aria-label="Search leads by name or email"
           />
         </div>
         <select
           value={status ?? ""}
           onChange={(e) => changeStatus((e.target.value || null) as LeadStage | null)}
-          className="rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-700"
+          className={selectClass}
           aria-label="Filter by status"
         >
           <option value="">All statuses{data ? ` (${formatNumber(data.counts.all)})` : ""}</option>
@@ -240,7 +240,7 @@ export function LeadsBrowser({
           <select
             value={page}
             onChange={(e) => setPage(Number(e.target.value))}
-            className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs"
+            className={cx(selectClass, "py-1.5 text-xs")}
             aria-label="Page"
           >
             {Array.from({ length: data?.totalPages ?? 1 }, (_, i) => (
@@ -277,7 +277,7 @@ function RangeControls({
   nextLabel: string;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2.5">
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-200/70 bg-zinc-50/70 px-3.5 py-3">
       <span className="text-sm font-medium text-zinc-700">Send to rows</span>
       <Input
         type="number"
@@ -335,20 +335,20 @@ function ContactsTable({
 }) {
   const columns = onDelete ? 6 : 5;
   return (
-    <div className="relative max-h-140 overflow-auto rounded-lg border border-zinc-200">
-      {loading && (
-        <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/60 pt-16">
+    <div className="relative max-h-140 overflow-auto rounded-xl border border-zinc-200">
+      {loading && rows.length > 0 && (
+        <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/65 pt-16 backdrop-blur-[1px]">
           <Spinner className="size-5 text-indigo-600" />
         </div>
       )}
       <table className="w-full min-w-160 text-left text-sm">
-        <thead className="sticky top-0 z-10 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+        <thead className="sticky top-0 z-10 bg-zinc-50/95 text-xs font-medium tracking-wide text-zinc-500 uppercase backdrop-blur">
           <tr>
-            <th className="w-16 px-3 py-2 font-medium">#</th>
-            <th className="px-3 py-2 font-medium">Business name</th>
-            <th className="px-3 py-2 font-medium">Location</th>
-            <th className="px-3 py-2 font-medium">Email</th>
-            <th className="w-36 px-3 py-2 font-medium">Status</th>
+            <th className="w-16 px-3 py-3 font-medium">#</th>
+            <th className="px-3 py-3 font-medium">Business name</th>
+            <th className="px-3 py-3 font-medium">Location</th>
+            <th className="px-3 py-3 font-medium">Email</th>
+            <th className="w-36 px-3 py-3 font-medium">Status</th>
             {onDelete && (
               <th className="w-12 px-2 py-2">
                 <span className="sr-only">Delete</span>
@@ -364,24 +364,24 @@ function ContactsTable({
                 key={contact.row}
                 onClick={(e) => onRowClick(contact.row, e.shiftKey)}
                 className={cx(
-                  "cursor-pointer select-none",
-                  inRange ? "bg-indigo-50 hover:bg-indigo-100/70" : "hover:bg-zinc-50",
+                  "cursor-pointer transition-colors duration-150 select-none",
+                  inRange ? "bg-indigo-50/80 hover:bg-indigo-100/70" : "hover:bg-zinc-50/70",
                   anchor === contact.row && "outline-2 -outline-offset-2 outline-indigo-500",
                 )}
               >
-                <td className={cx("px-3 py-2 tabular-nums", inRange ? "font-semibold text-indigo-700" : "text-zinc-400")}>
+                <td className={cx("px-3 py-2.5 tabular-nums", inRange ? "font-semibold text-indigo-700" : "text-zinc-400")}>
                   {contact.row}
                 </td>
-                <td className="max-w-64 truncate px-3 py-2 text-zinc-900" title={contact.businessName}>
+                <td className="max-w-64 truncate px-3 py-2.5 text-zinc-900" title={contact.businessName}>
                   {contact.businessName || <span className="text-zinc-300">—</span>}
                 </td>
-                <td className="max-w-56 truncate px-3 py-2 text-zinc-600" title={contact.location}>
+                <td className="max-w-56 truncate px-3 py-2.5 text-zinc-600" title={contact.location}>
                   {contact.location || <span className="text-zinc-300">—</span>}
                 </td>
-                <td className={cx("max-w-64 truncate px-3 py-2", contact.valid ? "text-zinc-700" : "text-amber-700")} title={contact.email}>
+                <td className={cx("max-w-64 truncate px-3 py-2.5", contact.valid ? "text-zinc-700" : "text-amber-700")} title={contact.email}>
                   {contact.email || <span className="text-zinc-300">—</span>}
                 </td>
-                <td className="px-3 py-2">
+                <td className="px-3 py-2.5">
                   <StatusBadge contact={contact} />
                 </td>
                 {onDelete && (
@@ -393,7 +393,7 @@ function ContactsTable({
                         e.stopPropagation();
                         onDelete(contact);
                       }}
-                      className="rounded-md p-1.5 text-zinc-400 hover:bg-red-50 hover:text-red-600"
+                      className="rounded-md p-1.5 text-zinc-400 transition-colors duration-150 hover:bg-red-50 hover:text-red-600"
                       title={`Delete row ${contact.row}`}
                       aria-label={`Delete row ${contact.row}`}
                     >
@@ -404,10 +404,15 @@ function ContactsTable({
               </tr>
             );
           })}
+          {rows.length === 0 && loading && <SkeletonRows rows={8} columns={columns} />}
           {rows.length === 0 && !loading && (
             <tr>
-              <td colSpan={columns} className="px-3 py-10 text-center text-zinc-400">
-                {filtered ? "No leads match this search and status." : "No rows on this page."}
+              <td colSpan={columns} className="p-0">
+                <EmptyState
+                  icon={<Search />}
+                  title={filtered ? "No matching leads" : "No rows on this page"}
+                  description={filtered ? "No leads match this search and status." : "Try another page of this lead file."}
+                />
               </td>
             </tr>
           )}

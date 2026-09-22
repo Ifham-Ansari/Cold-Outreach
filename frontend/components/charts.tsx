@@ -103,7 +103,7 @@ export function StackedColumns<K extends string>({
                   .map((s, index, shown) => (
                     <div
                       key={s.key}
-                      className={cx("min-h-px", index === shown.length - 1 && "rounded-t-[4px]")}
+                      className={cx("min-h-px transition-opacity duration-200", index === shown.length - 1 && "rounded-t-[3px]")}
                       style={{ flexGrow: entry[s.key], backgroundColor: s.color }}
                     />
                   ))}
@@ -114,7 +114,7 @@ export function StackedColumns<K extends string>({
         {day && active !== null && (
           <div
             role="status"
-            className="pointer-events-none absolute top-0 z-10 min-w-36 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs shadow-lg"
+            className="pointer-events-none absolute top-0 z-10 min-w-36 -translate-x-1/2 animate-fade-in rounded-xl border border-zinc-200/80 bg-white/95 px-3 py-2.5 text-xs shadow-pop backdrop-blur"
             style={{ left: `${Math.min(88, Math.max(12, ((active + 0.5) / data.length) * 100))}%` }}
           >
             <p className="mb-1 font-medium text-zinc-500">{formatDay(day.date)}</p>
@@ -194,14 +194,14 @@ export function HorizontalBars({
         return (
           <li
             key={row.label}
-            className={cx("grid grid-cols-[6.5rem_1fr] items-center gap-3 rounded-md px-1.5 py-1 text-sm", active === row.label && "bg-zinc-50")}
+            className={cx("grid grid-cols-[6.5rem_1fr] items-center gap-3 rounded-lg px-1.5 py-1.5 text-sm transition-colors duration-150", active === row.label && "bg-indigo-50/50")}
             onPointerEnter={() => setActive(row.label)}
             title={`${row.label}: ${detail}`}
           >
             <span className="truncate text-zinc-700">{row.label}</span>
             <span className="flex min-w-0 items-center gap-2" aria-label={detail}>
               <span
-                className={cx("h-5 shrink-0 rounded-r-[4px] transition-opacity", active !== null && active !== row.label && "opacity-45")}
+                className={cx("h-5 shrink-0 rounded-r-md transition-[opacity,width] duration-200 ease-out-soft", active !== null && active !== row.label && "opacity-45")}
                 style={{ width: `calc((100% - 6.5rem) * ${row.value / max})`, backgroundColor: color }}
               />
               <span className="whitespace-nowrap text-xs text-zinc-500" aria-hidden>

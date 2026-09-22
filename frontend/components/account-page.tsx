@@ -30,7 +30,7 @@ import { emailLabel, initialEmailForDay, inSentence, STEP_STATUS, stepLabel, ste
 import { AssignedLeads } from "./assigned-leads";
 import { AttachmentPicker, TemplateFields, TestEmail } from "./compose-panel";
 import { CampaignProgress } from "./send-panel";
-import { Alert, Badge, Button, cx, Input, SaveStatusText, Spinner, useNotifications } from "./ui";
+import { Alert, Badge, Button, cx, Input, SaveStatusText, Skeleton, SkeletonStats, Spinner, StatCard, surface, useNotifications } from "./ui";
 
 export type AccountTab = "outreach" | "leads";
 
@@ -97,14 +97,21 @@ export function AccountPage({
 
   const account = data?.account;
   return (
-    <div className="space-y-5">
+    <div className="animate-fade-up space-y-5">
       <section className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
-          <button type="button" onClick={onBack} className="mb-2 inline-flex items-center gap-1 text-xs font-medium text-zinc-500 hover:text-zinc-800">
-            <ArrowLeft className="size-3.5" /> All outreach emails
+          <button
+            type="button"
+            onClick={onBack}
+            className="group -ml-2 mb-2 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-500 transition-colors duration-150 hover:bg-zinc-100/80 hover:text-zinc-800"
+          >
+            <ArrowLeft className="size-3.5 transition-transform duration-200 ease-out-soft group-hover:-translate-x-0.5" /> All outreach emails
           </button>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-700">Outreach email</p>
-          <h2 className="mt-1 truncate text-2xl font-semibold text-zinc-950">{account ? account.fromName || account.email : "Loading…"}</h2>
+          <p className="flex items-center gap-2 text-[0.69rem] font-semibold tracking-[0.16em] text-indigo-600 uppercase">
+            <span aria-hidden className="h-px w-5 rounded-full bg-linear-to-r from-indigo-500 to-violet-400" />
+            Outreach email
+          </p>
+          <h2 className="mt-2 truncate text-2xl font-semibold tracking-tight text-zinc-950">{account ? account.fromName || account.email : "Loading…"}</h2>
           {account && (
             <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-zinc-500">
               {account.fromName && <span>{account.email}</span>}
@@ -120,7 +127,7 @@ export function AccountPage({
         )}
       </section>
 
-      <div className="flex gap-1 border-b border-zinc-200" role="tablist">
+      <div className="flex gap-1 border-b border-zinc-200/80" role="tablist">
         {(["outreach", "leads"] as AccountTab[]).map((item) => (
           <button
             key={item}
@@ -128,7 +135,10 @@ export function AccountPage({
             role="tab"
             aria-selected={tab === item}
             onClick={() => onTabChange(item)}
-            className={cx("px-3 py-2 text-sm font-medium", tab === item ? "border-b-2 border-indigo-600 text-indigo-700" : "text-zinc-600 hover:text-zinc-900")}
+            className={cx(
+              "-mb-px border-b-2 px-3.5 py-2.5 text-sm font-medium transition-colors duration-150",
+              tab === item ? "border-indigo-600 text-indigo-700" : "border-transparent text-zinc-500 hover:border-zinc-300 hover:text-zinc-900",
+            )}
           >
             {item === "outreach" ? "Outreach" : `Assigned leads${data ? ` (${data.files.length})` : ""}`}
           </button>
@@ -137,8 +147,15 @@ export function AccountPage({
 
       {error && <Alert tone="danger">{error}</Alert>}
       {!data && !error && (
-        <div className="flex justify-center py-16">
-          <Spinner className="size-5 text-indigo-600" />
+        <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <SkeletonStats count={4} />
+          </div>
+          <div className={cx(surface, "space-y-3 px-5 py-5")}>
+            <Skeleton className="h-3.5 w-40" />
+            <Skeleton className="h-2.5 w-full max-w-xl" />
+            <Skeleton className="h-40 w-full" />
+          </div>
         </div>
       )}
       {data && tab === "outreach" && <OutreachTab key={data.account.id} data={data} now={now} refresh={refresh} initialReview={initialReview ?? null} onImport={onImport} />}
@@ -223,8 +240,13 @@ function OutreachTab({
   return (
     <div className="space-y-5">
       {ready.map((step) => (
-        <div key={step.step} className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
-          <BellRing className="size-5 shrink-0 text-indigo-600" />
+        <div
+          key={step.step}
+          className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200/80 bg-linear-to-r from-indigo-50 to-violet-50/60 px-4 py-3.5 shadow-card"
+        >
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-xs ring-1 ring-indigo-600/10 ring-inset">
+            <BellRing className="size-4.5" />
+          </span>
           <p className="min-w-48 flex-1 text-sm font-medium text-indigo-950">
             {step.label} is ready to send for {formatNumber(step.ready)} lead{step.ready === 1 ? "" : "s"}.
           </p>
@@ -246,7 +268,7 @@ function OutreachTab({
 
       {campaign && <CampaignProgress campaign={campaign} onCancel={() => cancel(campaign)} />}
 
-      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Current stage" value={overview.currentStep ? stepLabel(overview.currentStep) : "Not started"} detail={`${formatNumber(overview.contacted)} of ${formatNumber(overview.totalLeads)} leads contacted`} />
         <Metric
           label="Next step"
@@ -260,7 +282,7 @@ function OutreachTab({
         <Metric label="Completed" value={formatNumber(overview.completed)} detail="Received all five follow-ups" />
       </section>
 
-      <section className="rounded-xl border border-zinc-200 bg-white shadow-sm">
+      <section className={cx(surface, "overflow-hidden")}>
         <header className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 px-5 py-4">
           <div>
             <h3 className="text-base font-semibold text-zinc-900">Email sequence</h3>
@@ -316,11 +338,11 @@ function OutreachTab({
               onReview={() => review(key)}
             >
               {!draft ? (
-                <div className="mt-4 flex justify-center rounded-lg border border-zinc-200 bg-white p-6">
+                <div className="mt-4 flex justify-center rounded-xl border border-zinc-200 bg-zinc-50/40 p-6">
                   {draftError ? <span className="text-sm text-red-600">The saved emails could not be loaded.</span> : <Spinner className="size-5 text-indigo-600" />}
                 </div>
               ) : (
-              <div className="mt-4 space-y-4 rounded-lg border border-zinc-200 bg-white p-4">
+              <div className="mt-4 animate-fade-in space-y-4 rounded-xl border border-zinc-200 bg-zinc-50/40 p-4">
                 <TemplateFields
                   content={draft.steps[key]}
                   onChange={(patch) => updateStep(key, patch)}
@@ -399,7 +421,13 @@ function StepRow({
           : `Send ${previous?.label.toLowerCase() ?? "the previous email"} first.`;
 
   return (
-    <li id={`step-${email}`} className={cx("scroll-mt-4 border-t border-zinc-100 px-5 py-4 first:border-t-0", isNext && "bg-indigo-50/50")}>
+    <li
+      id={`step-${email}`}
+      className={cx(
+        "scroll-mt-4 border-t border-zinc-100 px-5 py-4 transition-colors duration-150 first:border-t-0",
+        isNext ? "bg-indigo-50/40" : "hover:bg-zinc-50/40",
+      )}
+    >
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <span
           className={cx(
@@ -579,7 +607,7 @@ function ReviewPanel({
   const allSelected = Boolean(leads?.length) && count === leads!.length;
 
   return (
-    <div className="space-y-3 rounded-lg border border-indigo-200 bg-indigo-50/30 p-4">
+    <div className="animate-fade-in space-y-3 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-sm font-semibold text-zinc-900">Review leads for {label}</h4>
         <Button size="sm" variant="ghost" onClick={onClose}>
@@ -614,9 +642,9 @@ function ReviewPanel({
               </Button>
             </span>
           </div>
-          <div className="max-h-96 overflow-auto rounded-lg border border-zinc-200 bg-white">
+          <div className="max-h-96 overflow-auto rounded-xl border border-zinc-200 bg-white">
             <table className="w-full min-w-160 text-left text-sm">
-              <thead className="sticky top-0 z-10 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
+              <thead className="sticky top-0 z-10 bg-zinc-50/95 text-xs font-medium tracking-wide text-zinc-500 uppercase backdrop-blur">
                 <tr>
                   <th className="w-10 px-3 py-2">
                     <input
@@ -635,7 +663,7 @@ function ReviewPanel({
               </thead>
               <tbody className="divide-y divide-zinc-100">
                 {shown.map((lead) => (
-                  <tr key={leadId(lead)} onClick={() => toggle(leadId(lead))} className="cursor-pointer select-none hover:bg-zinc-50">
+                  <tr key={leadId(lead)} onClick={() => toggle(leadId(lead))} className="cursor-pointer transition-colors duration-150 select-none hover:bg-zinc-50/70">
                     <td className="px-3 py-2">
                       <input
                         type="checkbox"
@@ -724,13 +752,7 @@ function useLiveCampaign(id: string | null, onProgress: () => void): Campaign | 
 }
 
 function Metric({ label, value, detail, highlight = false }: { label: string; value: string; detail: string; highlight?: boolean }) {
-  return (
-    <div className={cx("border bg-white p-4", highlight ? "border-indigo-300 ring-1 ring-indigo-200" : "border-zinc-200")}>
-      <p className="text-xs font-medium uppercase tracking-wide text-zinc-500">{label}</p>
-      <p className={cx("mt-2 text-xl font-semibold tabular-nums", highlight ? "text-indigo-700" : "text-zinc-950")}>{value}</p>
-      <p className="mt-1 text-xs text-zinc-500">{detail}</p>
-    </div>
-  );
+  return <StatCard label={label} value={value} detail={detail} highlight={highlight} />;
 }
 
 function Count({ label, value }: { label: string; value: number }) {

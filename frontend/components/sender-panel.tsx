@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, errorText, type Account, type AccountInput, type Provider } from "@/lib/api";
-import { Alert, Badge, Button, cx, Field, Input, Segmented, SenderName, Step, useNotifications } from "./ui";
+import { Alert, Badge, Button, Card, cx, Field, Input, PageHeader, Segmented, SenderName, useNotifications } from "./ui";
 
 const PROVIDER_LABELS: Record<Provider, string> = {
   gmail: "Gmail",
@@ -92,76 +92,80 @@ export function SenderPanel({
   }
 
   return (
-    <Step
-      number={1}
-      title="Sender account"
-      description="The mailbox your emails are sent from."
-      actions={
-        !adding && (
-          <Button variant="secondary" onClick={() => setAdding(true)}>
-            + Add sender
-          </Button>
-        )
-      }
-    >
-      <div className="space-y-3">
-        {loadError && <Alert tone="danger">{loadError}</Alert>}
-        {notice && <Alert tone={notice.tone}>{notice.text}</Alert>}
+    <div className="animate-fade-up space-y-6">
+      <PageHeader
+        eyebrow="Workspace"
+        title="Sender accounts"
+        description="The mailboxes your emails are sent from. Every lead file is assigned to one of them."
+        actions={
+          !adding && (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              + Add sender
+            </Button>
+          )
+        }
+      />
+      <Card title="Connected senders" subtitle="Choose the sender to work with, test its login, or remove it.">
+        <div className="space-y-3">
+          {loadError && <Alert tone="danger">{loadError}</Alert>}
+          {notice && <Alert tone={notice.tone}>{notice.text}</Alert>}
 
-        {accounts && accounts.length > 0 && (
-          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {accounts.map((account) => {
-              const active = selected?.id === account.id;
-              return (
-                <li key={account.id} className="min-w-0">
-                  <div
-                    className={cx(
-                      "flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors",
-                      active ? "border-indigo-500 bg-indigo-50/60 ring-1 ring-indigo-500" : "border-zinc-200 hover:border-zinc-300",
-                    )}
-                  >
-                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
-                      <input
-                        type="radio"
-                        name="sender"
-                        checked={active}
-                        onChange={() => onSelect(account)}
-                        className="size-4 accent-indigo-600"
-                      />
-                      <span className="min-w-0">
-                        <SenderName account={account} className="text-sm" />
-                        <span className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
-                          <Badge>{PROVIDER_LABELS[account.provider]}</Badge>
-                          {account.host}
+          {accounts && accounts.length > 0 && (
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {accounts.map((account) => {
+                const active = selected?.id === account.id;
+                return (
+                  <li key={account.id} className="min-w-0">
+                    <div
+                      className={cx(
+                        "flex items-center gap-3 rounded-xl border bg-white px-3.5 py-3 shadow-xs",
+                        "transition-[background-color,border-color,box-shadow] duration-200 ease-out-soft",
+                        active ? "border-indigo-300 bg-indigo-50/60 ring-1 ring-indigo-500/20" : "border-zinc-200 hover:border-zinc-300 hover:shadow-sm",
+                      )}
+                    >
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+                        <input
+                          type="radio"
+                          name="sender"
+                          checked={active}
+                          onChange={() => onSelect(account)}
+                          className="size-4 accent-indigo-600"
+                        />
+                        <span className="min-w-0">
+                          <SenderName account={account} className="text-sm" />
+                          <span className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
+                            <Badge>{PROVIDER_LABELS[account.provider]}</Badge>
+                            {account.host}
+                          </span>
                         </span>
-                      </span>
-                    </label>
-                    {onOpen && (
-                      <Button size="sm" variant="secondary" onClick={() => onOpen(account)}>
-                        Open
+                      </label>
+                      {onOpen && (
+                        <Button size="sm" variant="secondary" onClick={() => onOpen(account)}>
+                          Open
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" busy={checking === account.id} onClick={() => verify(account)}>
+                        Test
                       </Button>
-                    )}
-                    <Button size="sm" variant="ghost" busy={checking === account.id} onClick={() => verify(account)}>
-                      Test
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => remove(account)} aria-label={`Remove ${account.email}`}>
-                      Remove
-                    </Button>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                      <Button size="sm" variant="ghost" onClick={() => remove(account)} aria-label={`Remove ${account.email}`}>
+                        Remove
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
 
-        {adding && (
-          <AddSenderForm
-            onSaved={saved}
-            onCancel={accounts && accounts.length > 0 ? () => setAdding(false) : undefined}
-          />
-        )}
-      </div>
-    </Step>
+          {adding && (
+            <AddSenderForm
+              onSaved={saved}
+              onCancel={accounts && accounts.length > 0 ? () => setAdding(false) : undefined}
+            />
+          )}
+        </div>
+      </Card>
+    </div>
   );
 }
 
@@ -205,13 +209,13 @@ function AddSenderForm({ onSaved, onCancel }: { onSaved: (account: Account) => v
   }
 
   return (
-    <form onSubmit={submit} className="space-y-4 rounded-lg border border-zinc-200 bg-zinc-50/60 p-4">
+    <form onSubmit={submit} className="animate-fade-up space-y-4 rounded-xl border border-zinc-200 bg-zinc-50/60 p-5">
       <Segmented
         value={form.provider}
         onChange={(provider) => update({ provider })}
         options={(Object.keys(PROVIDER_LABELS) as Provider[]).map((value) => ({ value, label: PROVIDER_LABELS[value] }))}
       />
-      <p className="text-xs text-zinc-500">{help.help}</p>
+      <p className="text-xs leading-5 text-zinc-500">{help.help}</p>
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Name" hint="Shown with this account and to recipients, e.g. “Ifham from Brandwings”.">
@@ -247,7 +251,7 @@ function AddSenderForm({ onSaved, onCancel }: { onSaved: (account: Account) => v
             <button
               type="button"
               onClick={() => setShowPassword((s) => !s)}
-              className="absolute inset-y-0 right-2 my-auto h-6 rounded px-2 text-xs text-zinc-500 hover:bg-zinc-100"
+              className="absolute inset-y-0 right-2 my-auto h-6 rounded-md px-2 text-xs font-medium text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-700"
             >
               {showPassword ? "Hide" : "Show"}
             </button>

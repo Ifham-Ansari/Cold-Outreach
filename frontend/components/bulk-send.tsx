@@ -7,7 +7,7 @@ import { driveCampaign, onCampaignUpdate } from "@/lib/campaign-runner";
 import { formatCountdown, formatDate, formatDateTime, formatDuration, formatNumber, senderLabel } from "@/lib/format";
 import { emailLabel, inSentence, stepLabel, stepOfEmail, useServerNow } from "@/lib/sequence";
 import { InitialDayHint } from "./account-page";
-import { Alert, Badge, Button, cx, Field, Input, ProgressBar, Segmented, SenderName, Spinner, Textarea, useNotifications } from "./ui";
+import { Alert, Badge, Button, cx, EmptyState, Field, Input, PageHeader, ProgressBar, Segmented, selectClass as baseSelectClass, SenderName, Skeleton, surface, Textarea, useNotifications } from "./ui";
 
 type Tone = "neutral" | "success" | "danger" | "warning" | "info";
 
@@ -24,7 +24,7 @@ const STATUS: Record<BulkStatus, { label: string; tone: Tone }> = {
 /** A bulk send in these states is in progress; its settings can't be changed. */
 const IN_PROGRESS: BulkStatus[] = ["scheduled", "waiting", "sending", "paused"];
 const DELAY_PRESETS = [30, 60, 90];
-const selectClass = "w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-800 disabled:bg-zinc-50";
+const selectClass = cx(baseSelectClass, "w-full");
 const NOTES_MAX = 2000;
 
 /** Every sender in one place: pick the leads, email, rows and start time for each, and start them from here. */
@@ -64,43 +64,54 @@ export function BulkSendPage({ onOpenAccount, onImport, onAddSender }: { onOpenA
   const count = (...statuses: BulkStatus[]) => data?.senders.filter((sender) => statuses.includes(sender.status)).length ?? 0;
 
   return (
-    <div className="space-y-6">
-      <section className="flex flex-wrap items-end justify-between gap-4">
-        <div className="max-w-3xl">
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-700">Sending</p>
-          <h2 className="mt-1 text-2xl font-semibold text-zinc-950">Bulk Send Control Center</h2>
-          <p className="mt-1 text-sm text-zinc-500">
-            Every sender in one place. For each one, pick the lead file, the email, the rows and when to start. Each sender uses the emails saved on its own page, and emails go out one at a time with the delay you set.
-          </p>
-        </div>
-        {data && (
-          <div className="flex flex-wrap gap-2 text-sm">
-            <Chip>{formatNumber(data.senders.length)} senders</Chip>
-            <Chip>{formatNumber(count("sending"))} sending</Chip>
-            <Chip>{formatNumber(count("scheduled", "waiting"))} scheduled</Chip>
-            <Chip>{formatNumber(count("paused"))} paused</Chip>
-          </div>
-        )}
-      </section>
+    <div className="animate-fade-up space-y-6">
+      <PageHeader
+        eyebrow="Sending"
+        title="Bulk Send Control Center"
+        description="Every sender in one place. For each one, pick the lead file, the email, the rows and when to start. Each sender uses the emails saved on its own page, and emails go out one at a time with the delay you set."
+        actions={
+          data && (
+            <div className="flex flex-wrap gap-2 text-sm">
+              <Chip>{formatNumber(data.senders.length)} senders</Chip>
+              <Chip>{formatNumber(count("sending"))} sending</Chip>
+              <Chip>{formatNumber(count("scheduled", "waiting"))} scheduled</Chip>
+              <Chip>{formatNumber(count("paused"))} paused</Chip>
+            </div>
+          )
+        }
+      />
 
       <Alert tone="info">
         Sending runs while this app is open in a browser tab, on any page. A scheduled send starts at its time if a tab is open, or as soon as you open one. If every tab is closed, sending waits and picks up where it left off. Nothing is sent twice.
       </Alert>
       {error && <Alert tone="danger">{error}</Alert>}
       {!data && !error && (
-        <div className="flex justify-center py-16">
-          <Spinner className="size-5 text-indigo-600" />
+        <div className="space-y-3">
+          {[0, 1, 2].map((card) => (
+            <div key={card} className={cx(surface, "px-4 py-4")}>
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-2">
+                  <Skeleton className="h-3.5 w-44" />
+                  <Skeleton className="h-2.5 w-32" />
+                </div>
+                <Skeleton className="h-9 w-36 rounded-lg" />
+              </div>
+            </div>
+          ))}
         </div>
       )}
       {data && data.senders.length === 0 && (
-        <div className="border border-zinc-200 bg-white px-5 py-12 text-center text-sm text-zinc-500">
-          <Layers className="mx-auto mb-2 size-5 text-zinc-300" />
-          No sender accounts yet.
-          <div className="mt-3">
-            <Button variant="primary" onClick={onAddSender}>
-              Add a sender account
-            </Button>
-          </div>
+        <div className={surface}>
+          <EmptyState
+            icon={<Layers />}
+            title="No sender accounts yet"
+            description="Add the mailbox you send from and it appears here with its lead files and schedule."
+            action={
+              <Button variant="primary" onClick={onAddSender}>
+                Add a sender account
+              </Button>
+            }
+          />
         </div>
       )}
       <div className="space-y-3">
@@ -138,7 +149,7 @@ function dayLabel(iso: string, now: number) {
 }
 
 function Chip({ children }: { children: ReactNode }) {
-  return <span className="border border-zinc-200 bg-white px-3 py-1.5 text-zinc-700">{children}</span>;
+  return <span className="rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-600 shadow-xs">{children}</span>;
 }
 
 /** What the sender's row shows: its bulk send in progress, or what the next one would start with. */
@@ -221,7 +232,7 @@ function SenderCard({
   const upcoming = status === "scheduled" || status === "waiting";
 
   return (
-    <section className="border border-zinc-200 bg-white">
+    <section className={cx(surface, "overflow-hidden transition-shadow duration-200 ease-out-soft hover:shadow-card-hover")}>
       <div className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 py-4 sm:grid-cols-4 xl:grid-cols-[minmax(9rem,1.1fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(0,1fr)_repeat(3,minmax(0,0.8fr))_minmax(0,1.1fr)_minmax(8rem,1.6fr)_9.5rem] xl:items-center xl:gap-x-3">
         <div className="col-span-2 min-w-0 sm:col-span-4 xl:col-span-1">
           <SenderName account={account} />
@@ -251,7 +262,7 @@ function SenderCard({
             <button
               type="button"
               onClick={() => setEditingNotes((editing) => !editing)}
-              className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-indigo-700"
+              className="shrink-0 rounded-md p-1 text-zinc-400 transition-colors duration-150 hover:bg-zinc-100 hover:text-indigo-700"
               title="Edit notes"
               aria-label={`Edit notes for ${senderLabel(account)}`}
               aria-expanded={editingNotes}
@@ -330,7 +341,7 @@ function NotesEditor({ sender, onClose, onSaved }: { sender: BulkSender; onClose
   }
 
   return (
-    <div className="space-y-2 border-t border-zinc-100 bg-zinc-50/70 px-4 py-3">
+    <div className="space-y-2 border-t border-zinc-100 bg-zinc-50/60 px-4 py-3.5">
       <label className="block">
         <span className="mb-1 block text-sm font-medium text-zinc-700">Notes for {senderLabel(sender.account)}</span>
         <Textarea
@@ -453,7 +464,7 @@ function Progress({ sender, lastSent, now }: { sender: BulkSender; lastSent: num
 }
 
 function Strip({ children }: { children: ReactNode }) {
-  return <div className="space-y-2 border-t border-zinc-100 bg-zinc-50/70 px-4 py-3">{children}</div>;
+  return <div className="space-y-2 border-t border-zinc-100 bg-zinc-50/60 px-4 py-3.5">{children}</div>;
 }
 
 function Figure({ label, tone, children }: { label: string; tone?: string; children: ReactNode }) {
@@ -589,7 +600,7 @@ function ConfigPanel({ sender, now, onStarted, onOpenAccount }: { sender: BulkSe
   }
 
   return (
-    <div className="space-y-4 border-t border-zinc-100 bg-zinc-50/70 px-4 py-4">
+    <div className="animate-fade-in space-y-4 border-t border-zinc-100 bg-zinc-50/60 px-4 py-4">
       <div className="grid gap-5 lg:grid-cols-2">
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -668,8 +679,8 @@ function ConfigPanel({ sender, now, onStarted, onOpenAccount }: { sender: BulkSe
         </div>
 
         <div className="space-y-3">
-          <div className="border border-zinc-200 bg-white p-3 text-sm">
-            <p className="text-xs uppercase tracking-wide text-zinc-500">Leads</p>
+          <div className="rounded-xl border border-zinc-200/80 bg-white p-4 text-sm shadow-xs">
+            <p className="text-xs font-medium tracking-wide text-zinc-500 uppercase">Leads</p>
             {result ? (
               <>
                 <p className="mt-1 text-zinc-800">
@@ -697,12 +708,12 @@ function ConfigPanel({ sender, now, onStarted, onOpenAccount }: { sender: BulkSe
             )}
           </div>
 
-          <div className="border border-zinc-200 bg-white p-3 text-sm">
+          <div className="rounded-xl border border-zinc-200/80 bg-white p-4 text-sm shadow-xs">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs uppercase tracking-wide text-zinc-500">
+              <p className="text-xs font-medium tracking-wide text-zinc-500 uppercase">
                 {result?.content?.source === "campaigns" ? "Campaigns page email · nothing saved for this sender yet" : `${label} saved for ${name}`}
               </p>
-              <button type="button" onClick={() => onOpenAccount(account.id)} className="shrink-0 text-xs font-medium text-indigo-700 hover:underline">
+              <button type="button" onClick={() => onOpenAccount(account.id)} className="shrink-0 text-xs font-medium text-indigo-700 transition-colors duration-150 hover:text-indigo-600 hover:underline">
                 Edit on sender page
               </button>
             </div>

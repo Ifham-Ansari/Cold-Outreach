@@ -5,7 +5,7 @@ import { Mail } from "lucide-react";
 import { api, errorText, type OutreachIndex } from "@/lib/api";
 import { formatCountdown, formatNumber } from "@/lib/format";
 import { stepLabel, useServerNow } from "@/lib/sequence";
-import { Alert, Badge, Button, SenderName } from "./ui";
+import { Alert, Badge, Button, cx, EmptyState, PageHeader, SenderName, Skeleton, surface, surfaceHover } from "./ui";
 
 /** Every outreach email with where its campaign stands. Each opens that email's own page. */
 export function OutreachEmails({ onOpen, onAddSender }: { onOpen: (accountId: string) => void; onAddSender: () => void }) {
@@ -24,33 +24,52 @@ export function OutreachEmails({ onOpen, onAddSender }: { onOpen: (accountId: st
   }, [syncClock]);
 
   return (
-    <div className="space-y-6">
-      <section>
-        <p className="text-xs font-semibold uppercase tracking-[0.14em] text-indigo-700">Outreach</p>
-        <h2 className="mt-1 text-2xl font-semibold text-zinc-950">Outreach emails</h2>
-        <p className="mt-1 text-sm text-zinc-500">Each email has its own page with its initial email, five follow-ups and the lead files assigned to it.</p>
-      </section>
+    <div className="animate-fade-up space-y-6">
+      <PageHeader
+        eyebrow="Outreach"
+        title="Outreach emails"
+        description="Each email has its own page with its initial email, five follow-ups and the lead files assigned to it."
+      />
       {error && <Alert tone="danger">{error}</Alert>}
+      {!data && !error && (
+        <section className="grid gap-4 lg:grid-cols-2">
+          {[0, 1, 2, 3].map((card) => (
+            <div key={card} className={cx(surface, "p-4")}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-2">
+                  <Skeleton className="h-3.5 w-40" />
+                  <Skeleton className="h-2.5 w-56" />
+                </div>
+                <Skeleton className="h-8 w-16 rounded-lg" />
+              </div>
+              <Skeleton className="mt-4 h-5 w-48 rounded-full" />
+            </div>
+          ))}
+        </section>
+      )}
       {data && data.accounts.length === 0 && (
-        <div className="border border-zinc-200 bg-white px-5 py-12 text-center text-sm text-zinc-500">
-          <Mail className="mx-auto mb-2 size-5 text-zinc-300" />
-          No outreach emails yet.
-          <div className="mt-3">
-            <Button variant="primary" onClick={onAddSender}>
-              Add a sender account
-            </Button>
-          </div>
+        <div className={surface}>
+          <EmptyState
+            icon={<Mail />}
+            title="No outreach emails yet"
+            description="Connect a sender account and its initial email, follow-ups and lead files appear here."
+            action={
+              <Button variant="primary" onClick={onAddSender}>
+                Add a sender account
+              </Button>
+            }
+          />
         </div>
       )}
-      <section className="grid gap-3 lg:grid-cols-2">
+      <section className="grid gap-4 lg:grid-cols-2">
         {data?.accounts.map(({ account, fileCount, sending, overview, steps }) => {
           const ready = steps.filter((step) => step.step !== "initial" && step.ready > 0);
           return (
-            <div key={account.id} className="flex flex-col border border-zinc-200 bg-white p-4">
+            <div key={account.id} className={cx(surface, surfaceHover, "flex flex-col p-4")}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <SenderName account={account} />
-                  <p className="mt-0.5 text-xs text-zinc-500">
+                  <p className="mt-1 text-xs leading-5 text-zinc-500">
                     {formatNumber(fileCount)} lead file{fileCount === 1 ? "" : "s"} · {formatNumber(overview.totalLeads)} leads · {formatNumber(overview.contacted)} contacted
                   </p>
                 </div>
@@ -58,9 +77,9 @@ export function OutreachEmails({ onOpen, onAddSender }: { onOpen: (accountId: st
                   Open
                 </Button>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-zinc-600">
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-3 text-xs text-zinc-600">
                 <span>
-                  Stage: <b className="text-zinc-800">{overview.currentStep ? stepLabel(overview.currentStep) : "Not started"}</b>
+                  Stage: <b className="font-semibold text-zinc-800">{overview.currentStep ? stepLabel(overview.currentStep) : "Not started"}</b>
                 </span>
                 {sending && <Badge tone="info">SENDING</Badge>}
                 {ready.map((step) => (
