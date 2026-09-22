@@ -26,14 +26,55 @@ To start only one app, use `pnpm dev:backend` or `pnpm dev:frontend`. `pnpm buil
    - **Gmail**: use an **App Password**, not your normal password. Turn on 2-Step Verification, then create one at https://myaccount.google.com/apppasswords.
    - **Company email (Zoho)**: `ifham@brandwings.online` is hosted by Zoho. Use your Zoho Mail password, or an app-specific password if two-factor login is on. The app tries `smtppro.zoho.com` first, then `smtp.zoho.com`, and saves whichever works.
    - Credentials are checked against the mail server before they are saved. Passwords are stored encrypted (with `ENCRYPTION_KEY`) in MongoDB.
-2. **Contacts.** Upload an `.xlsx` file whose header row has **Business Name**, **Location** and **Email**. Similar names such as Company, City, Address and E-mail are also recognized. Rows show 100 per page. Choose rows by typing *From*/*To*, by clicking a start row and then an end row, or with *Next 100 rows*.
-3. **Email.** Write the subject and body. You can use `{{business_name}}`, `{{location}}` and `{{email}}`. A fallback like `{{business_name|there}}` is used when a cell is empty. Choose **Document** or **Video**, upload the file once, and reuse it for every batch. Use **Send test** to check the email before a real send.
-4. **Review & send.** Emails go out one at a time with a pause between them (varied ±20%). You can watch progress live and cancel at any time. Keep the dashboard open while it sends: it starts each ~3-minute sending run, so no request hits Vercel's 5-minute limit. If you close it, sending pauses and resumes when you open the dashboard again.
+2. **Contacts.** Upload an `.xlsx` file whose header row has **Business Name**, **Location** and **Email**. Similar names such as Company, City, Address and E-mail are also recognized. Right after the upload you choose which sender the whole file is assigned to (you can change it later). Rows show 100 per page. Choose rows by typing *From*/*To*, by clicking a start row and then an end row, or with *Next 100 rows*.
+3. **Email.** Write the subject and body. You can use `{{business_name}}`, `{{location}}`, `{{email}}` and any other column, such as `{{phone}}`. A fallback like `{{business_name|there}}` is used when a cell is empty. Choose **Document** or **Video**, upload the file once, and reuse it for every batch. Use **Send test** to check the email before a real send.
+4. **Review & send.** Emails go out one at a time with a pause between them (varied ±20%). You can watch progress live and cancel at any time. Keep the dashboard open while it sends (any page of it): it starts each ~3-minute sending run, so no request hits Vercel's 5-minute limit. If you close it, sending pauses and resumes when you open the dashboard again.
+
+### Outreach emails and follow-ups
+
+**Outreach Emails** (or **Open** on a sender account) opens a page for each sender:
+
+- **Outreach** shows the initial email and five follow-ups, each with its own subject, body and attachment, plus a summary of where the campaign stands.
+- **Assigned leads** lists the lead files assigned to that sender. Open a file to see every lead's status and send date for each step.
+
+Each lead's timeline starts when its initial email is actually sent, whether from this page or from **Campaigns**. The follow-ups become ready after these waits:
+
+| Step | Ready after |
+| --- | --- |
+| Follow-up 1 | 2 days after the initial email |
+| Follow-up 2 | 3 days after follow-up 1 |
+| Follow-up 3 | 5 days after follow-up 2 |
+| Follow-up 4 | 7 days after follow-up 3 |
+| Follow-up 5 | 14 days after follow-up 4 |
+
+Each wait counts from when the previous email was actually sent to that lead, so leads can be at different stages. Follow-ups are **never sent automatically**. When one is due, the sender's page (and **Notifications**) shows a banner such as "Follow-up 1 is ready to send for 247 leads." Click **Review & Send**, choose the leads, and confirm. The emails then go out one at a time, with the same pause between them as any other campaign.
+
+To change the waits, set `FOLLOWUP_DELAY_DAYS` in `backend/.env` (for example `2,3,5,7,14`). The ready time is saved on each lead when its previous email is sent, so a change only affects emails sent after it. In **Assigned leads**, mark a lead **Replied** or **Unsubscribed** to stop its follow-ups.
+
+### Bulk Send Control Center
+
+**Bulk Send** lists every sender with its assigned leads, status, start time, delay, row range and **Last Sent Row**. Click **Configure & Send** on a sender to choose:
+
+- one of its assigned lead files (other senders' files are never offered);
+- the email type (initial email or follow-up 1–5);
+- the start and end rows;
+- the delay between emails;
+- whether to start now or at a set time.
+
+The page shows how many leads in the range will get the email and why the others are skipped (already sent, not due yet, and so on). It uses the email saved for that sender and step on its own page; if that email changes before a scheduled start, the version saved at the start time is used.
+
+- **Last Sent Row** is saved per lead file and email type. It only moves past rows that are done: sent, or never sendable (invalid, duplicate, replied, unsubscribed). A failed row stops it, so starting from **Last Sent Row + 1** retries that lead. Leads that already got the email are skipped, never sent twice.
+- **Pause** stops before the next email, and **Resume** carries on from the next row. **Stop** ends the send, and **Unschedule** cancels a scheduled one.
+- A bulk send is a normal campaign underneath. Leads get the same step records, timestamps and follow-up timers as sends from a sender's page, and it shows up in **History**.
+- If the sender is already sending another campaign when a bulk send is due, it shows **Waiting** and starts when that campaign finishes.
+- Sending needs the app open in a browser tab, like every other send. A scheduled send starts at its time if a tab is open, or as soon as one is opened.
 
 ### Built-in safety
 
-- Rows are marked *Sent* or *Failed*. The next batch skips businesses that were already emailed.
-- Invalid emails and duplicate emails in the same range are skipped.
+- Rows are marked *Sent* or *Failed*. The next batch skips businesses that were already emailed, including those already emailed by the same sender from another of its lead files.
+- Each step of the sequence goes to a lead at most once. The server checks the step's record on the lead and marks it in the same database write, just before sending, so a second campaign, a refresh or a retry can't send it again. If sending was cut off mid-email, that email is marked failed with "delivery unknown" and is not retried automatically.
+- Failed emails are not marked as sent and stay available to retry.
+- Invalid emails, duplicate emails in the same range and unsubscribed leads are skipped.
 - Sending stops automatically on errors that would hit every email: rejected login, daily quota reached, account blocked, or 5 failures in a row.
 - Each sender can run only one campaign at a time.
 - Attachments are limited to 18 MB. Gmail and Zoho cap a message at about 25 MB, and encoding adds a third, so an 11 MB video becomes a message of about 15.8 MB.
@@ -47,8 +88,11 @@ To start only one app, use `pnpm dev:backend` or `pnpm dev:frontend`. `pnpm buil
 ## Tests
 
 ```bash
-pnpm test
+pnpm test                           # unit tests
+pnpm --filter backend test:e2e      # full outreach flow over HTTP, with an in-memory MongoDB and a fake mail server
 ```
+
+The e2e test downloads a MongoDB binary (about 800 MB) the first time it runs. It never uses `backend/.env`, so it doesn't touch your database or send real email.
 
 ## Authentication and deployment
 

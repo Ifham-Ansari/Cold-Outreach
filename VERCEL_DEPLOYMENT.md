@@ -143,6 +143,12 @@ Open `https://<backend>.vercel.app/api/health` in the browser. You should see:
 5. Click **Send test** to yourself and check the email and attachment.
 6. Send a small real batch first (for example 5 rows), then your 40–50 rows. Keep the tab open until the status is **Completed**.
 
+### Follow-ups
+
+Follow-ups need no cron job or background worker. Each lead stores when every step was sent and when its next follow-up becomes ready (UTC timestamps in MongoDB). The server compares them with its own clock whenever a page loads, so restarts and closed tabs don't affect the timing. When a follow-up is ready, the sender's page shows a banner, and you send it the same way as the initial email.
+
+Optional: to change the waits between steps, add `FOLLOWUP_DELAY_DAYS` (for example `2,3,5,7,14`) to the backend project and redeploy.
+
 ---
 
 ## Troubleshooting

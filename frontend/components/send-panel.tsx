@@ -1,19 +1,30 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError, errorText, type Account, type Campaign, type CampaignStatus, type ListSummary, type RangeStats } from "@/lib/api";
+import { api, errorText, type Account, type Campaign, type CampaignStatus, type EmailKey, type ListSummary } from "@/lib/api";
+import { driveCampaign, onCampaignUpdate } from "@/lib/campaign-runner";
 import type { Draft } from "@/lib/draft";
-import { formatBytes, formatDateTime, formatDuration, formatNumber } from "@/lib/format";
+import { formatBytes, formatDateTime, formatDuration, formatNumber, senderLabel } from "@/lib/format";
 import type { RowRange } from "@/lib/range";
+import { campaignScope, emailLabel, inSentence, stepOfEmail } from "@/lib/sequence";
 import { Alert, Badge, Button, cx, Input, ProgressBar, Step, useNotifications } from "./ui";
 
-const STATUS: Record<CampaignStatus, { label: string; tone: "info" | "success" | "neutral" | "danger" | "warning" }> = {
+export const STATUS: Record<CampaignStatus, { label: string; tone: "info" | "success" | "neutral" | "danger" | "warning" }> = {
+  scheduled: { label: "Scheduled", tone: "neutral" },
   running: { label: "Sending", tone: "info" },
+  paused: { label: "Paused", tone: "warning" },
   completed: { label: "Completed", tone: "success" },
   cancelled: { label: "Cancelled", tone: "neutral" },
   stopped: { label: "Stopped", tone: "danger" },
   interrupted: { label: "Interrupted", tone: "warning" },
 };
+
+/** How many rows of the range get the email, and why the others are skipped. */
+interface RangeCheck {
+  total: number;
+  toSend: number;
+  skipped: string[];
+}
 
 export function SendPanel({
   account,
@@ -21,6 +32,7 @@ export function SendPanel({
   range,
   rangeError,
   draft,
+  email = "initial",
   onDraftChange,
   rowsVersion,
   onRowsChanged,
@@ -29,30 +41,51 @@ export function SendPanel({
   list: ListSummary | null;
   range: RowRange | null;
   rangeError: string | null;
+  /** The email to send (subject, body, attachment) and the pause between emails. */
   draft: Draft;
+  /** Which email of the sequence it is: either version of the initial email, or a follow-up. */
+  email?: EmailKey;
   onDraftChange: (patch: Partial<Draft>) => void;
   rowsVersion: number;
   onRowsChanged: () => void;
 }) {
   const { confirm, toast } = useNotifications();
-  const [stats, setStats] = useState<{ key: string; value: RangeStats | null; error: string | null } | null>(null);
+  const [stats, setStats] = useState<{ key: string; value: RangeCheck | null; error: string | null } | null>(null);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [active, setActive] = useState<Campaign | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const lastAttempts = useRef(0);
-  const driving = useRef(new Set<string>());
-  const mounted = useRef(true);
 
-  const statsKey = list && range ? `${list.id}:${range.from}:${range.to}:${draft.skipAlreadySent}:${rowsVersion}` : null;
+  const initial = stepOfEmail(email) === "initial";
+  const label = inSentence(emailLabel(email));
+  // A follow-up only goes to leads that are due for it, which depends on the sender's leads.
+  const statsKey =
+    list && range && (initial || account) ? `${account?.id}:${list.id}:${list.deleted ?? 0}:${range.from}:${range.to}:${email}:${initial && draft.skipAlreadySent}:${rowsVersion}` : null;
   const currentStats = stats && stats.key === statsKey ? stats : null;
 
   useEffect(() => {
     if (!list || !range || !statsKey) return;
     const timer = setTimeout(() => {
-      api.contacts
-        .range(list.id, range.from, range.to, draft.skipAlreadySent)
+      const check: Promise<RangeCheck> = initial
+        ? api.contacts.range(list.id, range.from, range.to, draft.skipAlreadySent).then((value) => ({
+            total: value.total,
+            toSend: value.toSend,
+            skipped: [
+              value.invalid && `${value.invalid} invalid`,
+              value.alreadySent && `${value.alreadySent} already emailed`,
+              value.duplicates && `${value.duplicates} duplicates`,
+              value.unsubscribed && `${value.unsubscribed} unsubscribed`,
+              value.deleted && `${value.deleted} deleted`,
+            ].filter((reason): reason is string => Boolean(reason)),
+          }))
+        : api.bulk.preview(account!.id, { listId: list.id, step: email, fromRow: range.from, toRow: range.to, startAt: null }).then((value) => ({
+            total: value.total,
+            toSend: value.toSend,
+            skipped: value.skipped.map((group) => `${inSentence(group.reason)} (${formatNumber(group.count)})`),
+          }));
+      check
         .then((value) => setStats({ key: statsKey, value, error: null }))
         .catch((err) => setStats({ key: statsKey, value: null, error: errorText(err) }));
     }, 250);
@@ -101,67 +134,49 @@ export function SendPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  // Every running campaign is sent from this page, a few minutes per request (see driveCampaign).
-  const runningIds = campaigns
-    .filter((c) => c.status === "running")
-    .map((c) => c.id)
-    .join(",");
-  useEffect(() => {
-    for (const id of runningIds ? runningIds.split(",") : []) {
-      if (driving.current.has(id)) continue;
-      driving.current.add(id);
-      void driveCampaign(
-        id,
-        (campaign) => {
-          setCampaigns((list) => list.map((c) => (c.id === campaign.id ? { ...campaign, log: undefined } : c)));
-          if (campaign.status !== "running") {
-            setActive((current) => (current?.id === campaign.id ? campaign : current));
-            onRowsChanged();
-          }
-        },
-        () => mounted.current,
-      ).finally(() => driving.current.delete(id));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runningIds]);
+  // Running campaigns are sent by the dashboard (see lib/campaign-runner), whichever page is open.
+  useEffect(
+    () =>
+      onCampaignUpdate((campaign) => {
+        setCampaigns((list) => list.map((c) => (c.id === campaign.id ? { ...campaign, log: undefined } : c)));
+        if (campaign.status !== "running") {
+          setActive((current) => (current?.id === campaign.id ? campaign : current));
+          onRowsChanged();
+        }
+      }),
+    [onRowsChanged],
+  );
 
   const attachment = draft.attachmentChoice === "none" ? null : draft.attachment;
   const busySender = account && campaigns.find((c) => c.status === "running" && c.accountId === account.id);
   const toSend = currentStats?.value?.toSend ?? null;
 
   const blocker = !account
-    ? "Add a sender account in step 1."
+    ? "Choose a sender at the top of the Campaigns page."
     : !list
-      ? "Upload a contact list in step 2."
+      ? "Choose a lead file at the top of the Campaigns page."
       : !range
-        ? (rangeError ?? "Choose the From and To rows in step 2.")
-        : !draft.subject.trim()
-          ? "Write a subject."
-          : !draft.body.trim()
-            ? "Write the email body."
-            : draft.attachmentChoice !== "none" && !draft.attachment
-              ? `Upload or pick the ${draft.attachmentChoice}, or set the attachment to “None”.`
-              : !Number.isInteger(draft.delaySeconds) || draft.delaySeconds < 5 || draft.delaySeconds > 600
-                ? "Delay must be between 5 and 600 seconds."
-                : busySender
-                  ? `${account.email} is already sending a campaign.`
-                  : toSend === 0
+        ? (rangeError ?? "Choose the rows to send to (From and To) in the lead table.")
+        : !draft.subject.trim() || !draft.body.trim()
+          ? `Write the ${label} on the sender’s page under Outreach Emails first.`
+          : draft.attachmentChoice !== "none" && !draft.attachment
+            ? `The saved ${label} needs its ${draft.attachmentChoice} picked again on the sender’s page, or its attachment set to “None”.`
+            : !Number.isInteger(draft.delaySeconds) || draft.delaySeconds < 5 || draft.delaySeconds > 600
+              ? "Delay must be between 5 and 600 seconds."
+              : busySender
+                ? `${account.email} is already sending a campaign.`
+                : toSend === 0
+                  ? initial
                     ? "Nothing to send in this range — all rows are invalid, duplicates or already emailed."
-                    : null;
+                    : `No lead in these rows can get the ${label} right now.`
+                  : null;
 
   async function start() {
     if (blocker || !account || !list || !range) return;
     const count = toSend ?? range.to - range.from + 1;
     if (!(await confirm({
       title: `Send ${formatNumber(count)} emails?`,
-      description: `Send from ${account.email} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time. Keep this page open until it finishes.`,
+      description: `Send the ${label} from ${senderLabel(account)} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time. Keep this page open until it finishes.`,
       confirmLabel: "Start sending",
       tone: "primary",
     }))) return;
@@ -179,11 +194,13 @@ export function SendPanel({
         attachmentId: attachment?.id ?? null,
         delaySeconds: draft.delaySeconds,
         skipAlreadySent: draft.skipAlreadySent,
+        email,
       });
       lastAttempts.current = 0;
       setCampaigns((list) => [campaign, ...list]);
       setActive(campaign);
       setActiveId(campaign.id);
+      driveCampaign(campaign.id);
       toast("Campaign started.", "success");
     } catch (err) {
       setStartError(errorText(err));
@@ -203,10 +220,11 @@ export function SendPanel({
   }
 
   return (
-    <Step number={4} title="Review & send" description="Emails go out one by one with a pause in between, so your mailbox isn’t flagged.">
+    <Step number={3} title="Review & send" description="Emails go out one by one with a pause in between, so your mailbox isn’t flagged.">
       <div className="space-y-5">
         <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-          <Summary label="From">{account ? account.email : <Missing />}</Summary>
+          <Summary label="From">{account ? senderLabel(account) : <Missing />}</Summary>
+          <Summary label="Email">{emailLabel(email)}</Summary>
           <Summary label="Recipients">
             {list && range ? (
               <>
@@ -221,17 +239,7 @@ export function SendPanel({
               <span>
                 <span className="font-semibold text-zinc-900">{formatNumber(currentStats.value.toSend)}</span>
                 {currentStats.value.total !== currentStats.value.toSend && (
-                  <span className="text-zinc-500">
-                    {" "}
-                    · skipping{" "}
-                    {[
-                      currentStats.value.invalid && `${currentStats.value.invalid} invalid`,
-                      currentStats.value.alreadySent && `${currentStats.value.alreadySent} already emailed`,
-                      currentStats.value.duplicates && `${currentStats.value.duplicates} duplicates`,
-                    ]
-                      .filter(Boolean)
-                      .join(", ")}
-                  </span>
+                  <span className="text-zinc-500"> · skipping {currentStats.value.skipped.join(", ")}</span>
                 )}
               </span>
             ) : currentStats?.error ? (
@@ -270,15 +278,19 @@ export function SendPanel({
             />
             <span className="text-zinc-700">seconds between emails</span>
           </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={draft.skipAlreadySent}
-              onChange={(e) => onDraftChange({ skipAlreadySent: e.target.checked })}
-              className="size-4 accent-indigo-600"
-            />
-            <span className="text-zinc-700">Skip businesses already emailed from this list</span>
-          </label>
+          {initial ? (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={draft.skipAlreadySent}
+                onChange={(e) => onDraftChange({ skipAlreadySent: e.target.checked })}
+                className="size-4 accent-indigo-600"
+              />
+              <span className="text-zinc-700">Skip businesses already emailed from this list</span>
+            </label>
+          ) : (
+            <span className="text-zinc-600">Only leads due for the {label} get it; nobody gets it twice.</span>
+          )}
         </div>
 
         {account?.provider === "gmail" && toSend !== null && toSend > 400 && (
@@ -317,9 +329,7 @@ export function SendPanel({
                     )}
                   >
                     <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}</Badge>
-                    <span className="text-zinc-800">
-                      Rows {c.fromRow}–{c.toRow} · {c.listName}
-                    </span>
+                    <span className="text-zinc-800">{campaignScope(c)}</span>
                     <span className="text-zinc-500">{c.accountEmail}</span>
                     <span className="ml-auto text-xs text-zinc-500">
                       {c.sent} sent · {c.failed} failed · {formatDateTime(c.createdAt)}
@@ -348,7 +358,7 @@ function Missing() {
   return <span className="text-zinc-400">—</span>;
 }
 
-function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel: () => void }) {
+export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   const running = campaign.status === "running";
 
@@ -367,7 +377,7 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
       <div className="flex flex-wrap items-center gap-3">
         <Badge tone={STATUS[campaign.status].tone}>{STATUS[campaign.status].label}</Badge>
         <span className="text-sm text-zinc-700">
-          Rows {campaign.fromRow}–{campaign.toRow} · {campaign.listName} · from {campaign.accountEmail}
+          {campaignScope(campaign)} · from {campaign.accountEmail}
         </span>
         {running && !campaign.cancelRequested && (
           <Button size="sm" variant="danger" className="ml-auto" onClick={onCancel}>
@@ -446,26 +456,4 @@ function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel
       )}
     </div>
   );
-}
-
-/**
- * Vercel stops a request after 5 minutes, so the backend sends a campaign in
- * runs of about 3 minutes. This keeps calling the next run until the campaign
- * finishes. The backend saves its place after every email and never lets two
- * runs send the same campaign, so retrying after an error is always safe.
- */
-async function driveCampaign(id: string, onUpdate: (campaign: Campaign) => void, isActive: () => boolean) {
-  while (isActive()) {
-    let waitMs = 5000;
-    try {
-      const { campaign, retryAfterMs } = await api.campaigns.run(id);
-      onUpdate(campaign);
-      if (campaign.status !== "running") return;
-      waitMs = retryAfterMs;
-    } catch (err) {
-      // Not found, signed out, etc. Timeouts, 5xx and network errors are retried.
-      if (err instanceof ApiError && [400, 401, 403, 404].includes(err.status)) return;
-    }
-    if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
-  }
 }

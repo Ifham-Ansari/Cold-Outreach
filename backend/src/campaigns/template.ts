@@ -2,15 +2,19 @@ export interface TemplateContact {
   businessName: string;
   location: string;
   email: string;
+  extraData?: Record<string, string>;
 }
 
 /** {{business_name}}, {{location}}, {{email}} — with an optional fallback: {{business_name|there}} */
-const PLACEHOLDER_RE = /\{\{\s*([a-z_]+)\s*(?:\|([^}]*))?\}\}/gi;
+const PLACEHOLDER_RE = /\{\{\s*([a-z0-9_]+)\s*(?:\|([^}]*))?\}\}/gi;
 
 export function renderTemplate(template: string, contact: TemplateContact): string {
   const values: Record<string, string> = {
+    // Any other column of the row, e.g. {{phone}} or {{address_line_2}}.
+    ...contact.extraData,
     business_name: contact.businessName,
     location: contact.location,
+    // The cleaned-up address, not the raw cell of a column that happens to be called "Email".
     email: contact.email,
   };
   return template.replace(PLACEHOLDER_RE, (match, key: string, fallback?: string) => {

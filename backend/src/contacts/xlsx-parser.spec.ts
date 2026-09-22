@@ -19,11 +19,14 @@ describe('parseContactsWorkbook', () => {
 
     const parsed = await parseContactsWorkbook(buffer);
 
-    expect(parsed.headers).toEqual({ businessName: 'Business Name', location: 'Location', email: 'Email Address' });
+    expect(parsed.headers).toEqual({
+      businessName: 'Business Name', location: 'Location', email: 'Email Address',
+      columns: ['Location', 'Phone', 'Email Address', 'Business Name'],
+    });
     expect(parsed.contacts).toEqual([
-      { businessName: 'Acme', location: 'Lahore', email: 'info@acme.com', valid: true },
-      { businessName: 'Beta', location: 'Karachi', email: 'not-an-email', valid: false },
-      { businessName: 'Gamma', location: 'Dubai', email: 'hello@gamma.ae', valid: true },
+      { businessName: 'Acme', location: 'Lahore', email: 'info@acme.com', valid: true, extraData: { location: 'Lahore', phone: '123', email_address: 'Info@Acme.com', business_name: 'Acme' } },
+      { businessName: 'Beta', location: 'Karachi', email: 'not-an-email', valid: false, extraData: { location: 'Karachi', phone: '456', email_address: 'not-an-email', business_name: 'Beta' } },
+      { businessName: 'Gamma', location: 'Dubai', email: 'hello@gamma.ae', valid: true, extraData: { location: 'Dubai', phone: '789', email_address: 'mailto:hello@gamma.ae', business_name: 'Gamma' } },
     ]);
   });
 
@@ -36,7 +39,7 @@ describe('parseContactsWorkbook', () => {
     const parsed = await parseContactsWorkbook(Buffer.from(await wb.xlsx.writeBuffer()));
 
     expect(parsed.contacts).toEqual([
-      { businessName: 'Delta', location: 'Islamabad', email: 'sales@delta.pk', valid: true },
+      { businessName: 'Delta', location: 'Islamabad', email: 'sales@delta.pk', valid: true, extraData: { company: 'Delta', city: 'Islamabad', e_mail: 'sales@delta.pk' } },
     ]);
   });
 

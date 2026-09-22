@@ -27,6 +27,13 @@ export async function pingDatabase(): Promise<void> {
   await mongo().db(process.env.MONGODB_DB || 'cold-outreach').command({ ping: 1 });
 }
 
+/** Closes the connection; the next query opens a new one. */
+export async function closeDatabase(): Promise<void> {
+  const current = client;
+  client = null;
+  await current?.close();
+}
+
 export function withoutMongoId<T>({ _id: _omit, ...rest }: Doc<T>): T {
   return rest as T;
 }

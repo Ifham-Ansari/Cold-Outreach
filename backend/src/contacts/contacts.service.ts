@@ -1,10 +1,30 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Filter, UpdateFilter } from 'mongodb';
 import { randomUUID } from 'node:crypto';
+import {
+  CAMPAIGN_STEPS,
+  type CampaignStep,
+  SENDING_STALE_MS,
+  type StepHistory,
+  stepHistory,
+  type StepRecord,
+  wasEmailed,
+} from '../campaigns/sequence.js';
 import { collection, type Doc, withoutMongoId } from '../common/database.js';
 import { parseContactsWorkbook, type ParsedSheet } from './xlsx-parser.js';
 
-export type RowStatus = 'pending' | 'sent' | 'failed';
+export type RowStatus =
+  | 'pending'
+  | 'sent'
+  | 'followup_1'
+  | 'followup_2'
+  | 'followup_3'
+  | 'followup_4'
+  | 'followup_5'
+  | 'completed'
+  | 'replied'
+  | 'failed'
+  | 'unsubscribed';
 
 export interface ContactRow {
   /** 1-based position in the uploaded list; this is what ranges refer to. */
@@ -13,10 +33,28 @@ export interface ContactRow {
   location: string;
   email: string;
   valid: boolean;
+  /** Every column of the row, keyed like its {{placeholder}}. Missing on lists uploaded before it existed. */
+  extraData?: Record<string, string>;
+  /** Overall result of the initial email (plus replied/unsubscribed). Per-step results are in `steps`. */
   status: RowStatus;
+  /** Last step successfully sent. */
+  currentStage?: string | null;
+  /** When the next follow-up becomes ready, saved when the previous step is sent. */
+  nextFollowupAt?: string | null;
+  /** Each campaign step sent (or attempted) to this lead. */
+  steps?: StepHistory;
   lastAttemptAt: string | null;
   error: string | null;
+  /**
+   * Deleted from the Import Leads page: every detail and the send history are
+   * erased, and only this empty slot is left, so other leads keep their row numbers.
+   */
+  deleted?: boolean;
 }
+
+/** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
+export const LEAD_STAGES = ['not_sent', 'sent', 'followup_1', 'followup_2', 'followup_3', 'followup_4', 'followup_5'] as const;
+export type LeadStage = (typeof LEAD_STAGES)[number];
 
 export interface ContactList {
   id: string;
@@ -24,14 +62,21 @@ export interface ContactList {
   sheetName: string;
   uploadedAt: string;
   headers: ParsedSheet['headers'];
+  /** The sender this file's leads are emailed from. */
+  assignedSenderId?: string | null;
+  assignedAt?: string | null;
   rows: ContactRow[];
 }
 
+type RowPatch = Partial<Pick<ContactRow, 'status' | 'currentStage' | 'nextFollowupAt' | 'lastAttemptAt' | 'error'>>;
+
 export type ListSummary = Omit<ContactList, 'rows'> & {
+  /** Row slots, including deleted rows, so row numbers and ranges stay the same. */
   total: number;
   valid: number;
   sent: number;
   failed: number;
+  deleted: number;
 };
 
 export interface PlannedRow {
@@ -56,10 +101,15 @@ export class ContactsService {
       sheetName: parsed.sheetName,
       uploadedAt: new Date().toISOString(),
       headers: parsed.headers,
+      assignedSenderId: null,
+      assignedAt: null,
       rows: parsed.contacts.map((contact, i) => ({
         row: i + 1,
         ...contact,
         status: 'pending',
+        currentStage: null,
+        nextFollowupAt: null,
+        steps: {},
         lastAttemptAt: null,
         error: null,
       })),
@@ -69,9 +119,26 @@ export class ContactsService {
   }
 
   async summaries(): Promise<ListSummary[]> {
-    // Summaries only need each row's validity and status, not the contact details.
+    // Summaries only need each row's validity and send status, not the contact details.
     const lists = await this.lists
-      .find({}, { projection: { 'rows.valid': 1, 'rows.status': 1, id: 1, fileName: 1, sheetName: 1, uploadedAt: 1, headers: 1 } })
+      .find(
+        {},
+        {
+          projection: {
+            'rows.valid': 1,
+            'rows.status': 1,
+            'rows.deleted': 1,
+            'rows.steps.initial.status': 1,
+            id: 1,
+            fileName: 1,
+            sheetName: 1,
+            uploadedAt: 1,
+            headers: 1,
+            assignedSenderId: 1,
+            assignedAt: 1,
+          },
+        },
+      )
       .sort({ uploadedAt: -1 })
       .toArray();
     return lists.map(summarize);
@@ -83,9 +150,46 @@ export class ContactsService {
     return withoutMongoId(list);
   }
 
-  async page(id: string, page: number, pageSize: number) {
+  /** Addresses the file's sender has already emailed from its other files, so the same lead isn't emailed twice. */
+  async emailedElsewhere(list: ContactList): Promise<Set<string>> {
+    if (!list.assignedSenderId) return new Set();
+    const others = await this.lists
+      .find(
+        { assignedSenderId: list.assignedSenderId, _id: { $ne: list.id } },
+        { projection: { 'rows.email': 1, 'rows.status': 1, 'rows.steps.initial.status': 1 } },
+      )
+      .toArray();
+    return new Set(others.flatMap((other) => other.rows.filter(wasEmailed).map((row) => row.email)));
+  }
+
+  /** Every file assigned to the sender, oldest upload first. */
+  async listsForAccount(accountId: string): Promise<ContactList[]> {
+    const lists = await this.lists.find({ assignedSenderId: accountId }).sort({ uploadedAt: 1 }).toArray();
+    return lists.map(withoutMongoId);
+  }
+
+  /** Every file that has a sender, oldest upload first. */
+  async assignedLists(): Promise<ContactList[]> {
+    const lists = await this.lists.find({ assignedSenderId: { $type: 'string' } }).sort({ uploadedAt: 1 }).toArray();
+    return lists.map(withoutMongoId);
+  }
+
+  /**
+   * One page of a file's leads, optionally only those whose name or email
+   * contains `search` and that are at `stage`. `counts` has how many leads
+   * matching the search are at each stage. Deleted rows are never listed.
+   */
+  async page(id: string, page: number, pageSize: number, { search = '', stage }: { search?: string; stage?: LeadStage } = {}) {
     const list = await this.get(id);
-    const totalPages = Math.max(1, Math.ceil(list.rows.length / pageSize));
+    const needle = search.trim().toLowerCase();
+    const found = list.rows.filter(
+      (row) => !row.deleted && (!needle || [row.businessName, row.email, row.extraData?.name].some((value) => value?.toLowerCase().includes(needle))),
+    );
+    const counts = Object.fromEntries(LEAD_STAGES.map((key) => [key, 0])) as Record<LeadStage, number>;
+    for (const row of found) counts[leadStage(row)]++;
+    const matching = stage ? found.filter((row) => leadStage(row) === stage) : found;
+
+    const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
     const current = Math.min(Math.max(1, page), totalPages);
     const start = (current - 1) * pageSize;
     return {
@@ -93,12 +197,15 @@ export class ContactsService {
       page: current,
       pageSize,
       totalPages,
-      rows: list.rows.slice(start, start + pageSize),
+      matching: matching.length,
+      counts: { all: found.length, ...counts },
+      rows: matching.slice(start, start + pageSize),
     };
   }
 
   async rangeStats(id: string, fromRow: number, toRow: number, skipAlreadySent: boolean) {
-    const plan = planRange(await this.get(id), fromRow, toRow, skipAlreadySent);
+    const list = await this.get(id);
+    const plan = planRange(list, fromRow, toRow, skipAlreadySent, skipAlreadySent ? await this.emailedElsewhere(list) : undefined);
     const count = (reason: string) => plan.filter((p) => p.reason === reason).length;
     return {
       total: plan.length,
@@ -106,22 +213,173 @@ export class ContactsService {
       invalid: count('Invalid or missing email'),
       alreadySent: count('Already emailed'),
       duplicates: count('Duplicate email in this range'),
+      unsubscribed: count('Unsubscribed'),
+      deleted: count('Deleted'),
     };
   }
 
-  /** Updates one row in place, so concurrent campaigns on the same list never overwrite each other. */
-  async updateRow(listId: string, row: number, patch: Partial<Pick<ContactRow, 'status' | 'lastAttemptAt' | 'error'>>) {
-    const path = `rows.${row - 1}`;
-    const set = Object.fromEntries(Object.entries(patch).map(([key, value]) => [`${path}.${key}`, value]));
+  /** Assigns the whole file to one sender. Campaign progress is kept per lead, so it survives reassignment. */
+  async assignSender(id: string, assignedSenderId: string | null): Promise<ListSummary> {
+    const current = await this.lists.findOne({ _id: id }, { projection: { assignedSenderId: 1 } });
+    if (!current) throw new NotFoundException('Lead file not found');
+    const assignedAt = assignedSenderId ? new Date().toISOString() : null;
+    const list = await this.lists.findOneAndUpdate(
+      { _id: id },
+      (current.assignedSenderId ?? null) === assignedSenderId
+        ? { $set: { assignedSenderId } }
+        : { $set: { assignedSenderId, assignedAt } },
+      { returnDocument: 'after' },
+    );
+    if (!list) throw new NotFoundException('Lead file not found');
+    return summarize(list);
+  }
+
+  /** Marks a lead as replied or unsubscribed so it gets no more emails; `pending` undoes that. The send history is kept. */
+  async setRowStatus(id: string, row: number, status: Extract<RowStatus, 'replied' | 'unsubscribed' | 'pending'>) {
+    const contact = (await this.get(id)).rows[row - 1];
+    if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
+    // Saved explicitly so rows emailed before per-step tracking keep their history once `status` changes.
+    const steps = stepHistory(contact);
+    const restored: RowStatus =
+      steps.initial?.status === 'sent' ? 'sent' : steps.initial?.status === 'failed' ? 'failed' : 'pending';
+    await this.setFields(id, row, { status: status === 'pending' ? restored : status, steps });
+    return { ok: true };
+  }
+
+  /**
+   * Deletes one lead: its details and send history are erased from the
+   * database, so it gets no more emails (follow-ups included). An empty slot is
+   * kept so every other lead keeps its row number, which ranges, Last Sent Rows
+   * and campaigns in progress refer to.
+   */
+  async deleteRow(listId: string, row: number): Promise<ListSummary> {
+    const contact = (await this.get(listId)).rows[row - 1];
+    if (!contact || contact.deleted) throw new NotFoundException('That row was not found. It may already be deleted.');
+    const emptied: ContactRow = {
+      row,
+      businessName: '',
+      location: '',
+      email: '',
+      valid: false,
+      extraData: {},
+      status: 'pending',
+      currentStage: null,
+      nextFollowupAt: null,
+      steps: {},
+      lastAttemptAt: null,
+      error: null,
+      deleted: true,
+    };
     await this.lists.updateOne(
-      { _id: listId, [`${path}.row`]: row } as Filter<Doc<ContactList>>,
-      { $set: set } as UpdateFilter<Doc<ContactList>>,
+      { _id: listId, [`rows.${row - 1}.row`]: row } as Filter<Doc<ContactList>>,
+      { $set: { [`rows.${row - 1}`]: emptied } } as UpdateFilter<Doc<ContactList>>,
+    );
+    return summarize(await this.get(listId));
+  }
+
+  /** Updates one row in place, so concurrent campaigns on the same list never overwrite each other. */
+  async updateRow(listId: string, row: number, patch: RowPatch) {
+    await this.setFields(listId, row, patch);
+  }
+
+  /**
+   * Marks `step` as being sent to one lead by a campaign. Returns null, and
+   * changes nothing, when the step was already sent (unless `allowResend`),
+   * another campaign is sending it right now, or the lead unsubscribed. The
+   * check and the update are one database operation, so two campaigns can
+   * never both send the same step to a lead. Also returns the step's previous
+   * record, so a failed resend can put it back.
+   */
+  async claimStep(
+    listId: string,
+    row: number,
+    step: CampaignStep,
+    campaignId: string,
+    allowResend: boolean,
+  ): Promise<{ previous: StepRecord | null } | null> {
+    const path = `rows.${row - 1}`;
+    const stepPath = `${path}.steps.${step}`;
+    const now = new Date();
+    const blockedRowStatuses =
+      step !== 'initial'
+        ? ['replied', 'unsubscribed']
+        : allowResend
+          ? ['unsubscribed']
+          : // Rows emailed before per-step tracking existed only have a row status.
+            ['sent', 'followup_1', 'followup_2', 'followup_3', 'followup_4', 'followup_5', 'completed', 'replied', 'unsubscribed'];
+    const staleBefore = new Date(now.getTime() - SENDING_STALE_MS).toISOString();
+    const record: StepRecord = { status: 'sending', campaignId, attemptedAt: now.toISOString(), sentAt: null, error: null };
+    const before = await this.lists.findOneAndUpdate(
+      {
+        _id: listId,
+        [`${path}.row`]: row,
+        [`${path}.deleted`]: { $ne: true },
+        [`${path}.status`]: { $nin: blockedRowStatuses },
+        $or: [
+          { [`${stepPath}.status`]: { $nin: allowResend ? ['sending'] : ['sent', 'sending'] } },
+          { [`${stepPath}.status`]: 'sending', [`${stepPath}.campaignId`]: campaignId },
+          // Left behind by a run that was killed mid-send.
+          { [`${stepPath}.status`]: 'sending', [`${stepPath}.attemptedAt`]: { $lt: staleBefore } },
+        ],
+      } as Filter<Doc<ContactList>>,
+      { $set: { [stepPath]: record } } as UpdateFilter<Doc<ContactList>>,
+      { returnDocument: 'before', projection: { rows: { $slice: [row - 1, 1] } } },
+    );
+    if (!before) return null;
+    const previousRow = before.rows[0];
+    return { previous: previousRow ? (stepHistory(previousRow)[step] ?? null) : null };
+  }
+
+  /** Saves the result of sending one step to one lead. */
+  async saveStep(listId: string, row: number, step: CampaignStep, record: StepRecord, patch: RowPatch = {}) {
+    await this.setFields(listId, row, { ...patch, [`steps.${step}`]: record });
+  }
+
+  /** Records an interrupted send as failed, if the step is still marked as being sent by `campaignId`. */
+  async failStepIfSending(listId: string, row: number, step: CampaignStep, campaignId: string, error: string) {
+    await this.setFields(
+      listId,
+      row,
+      { [`steps.${step}.status`]: 'failed', [`steps.${step}.error`]: error, lastAttemptAt: new Date().toISOString(), error },
+      { [`steps.${step}.status`]: 'sending', [`steps.${step}.campaignId`]: campaignId },
     );
   }
 
+  /** Deletes the file and all of its leads from the database. */
   async remove(id: string): Promise<void> {
+    // A campaign part-way through this file would stop with an error, so it has to be stopped first.
+    const active = await collection<{ campaignName: string; listId: string; status: string; queue: { listId?: string }[] }>(
+      'campaigns',
+    ).findOne(
+      { status: { $in: ['scheduled', 'running', 'paused'] }, $or: [{ listId: id }, { 'queue.listId': id }] },
+      { projection: { campaignName: 1 } },
+    );
+    if (active) {
+      throw new ConflictException(`“${active.campaignName}” is sending to this lead file. Stop or cancel it first, then delete the file.`);
+    }
     const { deletedCount } = await this.lists.deleteOne({ _id: id });
     if (!deletedCount) throw new NotFoundException('Contact list not found');
+    // The Bulk Send page's Last Sent Rows for this file go too.
+    const bulk = collection<{ listId: string | null }>('bulk_sends');
+    await bulk.updateMany({}, { $unset: Object.fromEntries(CAMPAIGN_STEPS.map((step) => [`lastSentRows.${id}:${step}`, ''])) });
+    await bulk.updateMany({ listId: id }, { $set: { listId: null } });
+  }
+
+  /** Sets fields of one row (paths relative to the row), only if the row matches `where`. */
+  private async setFields(
+    listId: string,
+    row: number,
+    fields: Record<string, unknown>,
+    where: Record<string, unknown> = {},
+  ) {
+    const path = `rows.${row - 1}`;
+    const inRow = (entries: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(entries).map(([key, value]) => [`${path}.${key}`, value]));
+    // A deleted row stays empty, even if a send that was in progress finishes afterwards.
+    await this.lists.updateOne(
+      { _id: listId, [`${path}.row`]: row, [`${path}.deleted`]: { $ne: true }, ...inRow(where) } as Filter<Doc<ContactList>>,
+      { $set: inRow(fields) } as UpdateFilter<Doc<ContactList>>,
+    );
   }
 }
 
@@ -129,7 +387,13 @@ export class ContactsService {
  * Decides, for each row in the range, whether it gets an email. Used both
  * for the preview counts and when a campaign starts, so they always agree.
  */
-export function planRange(list: ContactList, fromRow: number, toRow: number, skipAlreadySent: boolean): PlannedRow[] {
+export function planRange(
+  list: ContactList,
+  fromRow: number,
+  toRow: number,
+  skipAlreadySent: boolean,
+  emailedElsewhere: ReadonlySet<string> = new Set(),
+): PlannedRow[] {
   if (fromRow < 1 || toRow < fromRow) {
     throw new BadRequestException('"From" row must be 1 or more and not after the "To" row.');
   }
@@ -137,13 +401,16 @@ export function planRange(list: ContactList, fromRow: number, toRow: number, ski
     throw new BadRequestException(`This list only has ${list.rows.length} rows.`);
   }
 
+  // Includes leads that have moved on to follow-ups or replied, and addresses emailed from the sender's other files.
   const alreadySent = new Set(
-    skipAlreadySent ? list.rows.filter((r) => r.status === 'sent').map((r) => r.email) : [],
+    skipAlreadySent ? [...list.rows.filter(wasEmailed).map((r) => r.email), ...emailedElsewhere] : [],
   );
   const inThisRange = new Set<string>();
 
   return list.rows.slice(fromRow - 1, toRow).map((contact): PlannedRow => {
+    if (contact.deleted) return { contact, action: 'skip', reason: 'Deleted' };
     if (!contact.valid) return { contact, action: 'skip', reason: 'Invalid or missing email' };
+    if (contact.status === 'unsubscribed') return { contact, action: 'skip', reason: 'Unsubscribed' };
     if (alreadySent.has(contact.email)) return { contact, action: 'skip', reason: 'Already emailed' };
     if (inThisRange.has(contact.email)) return { contact, action: 'skip', reason: 'Duplicate email in this range' };
     inThisRange.add(contact.email);
@@ -155,9 +422,21 @@ function summarize({ rows, ...meta }: ContactList | Doc<ContactList>): ListSumma
   const { _id: _omit, ...rest } = meta as Doc<Omit<ContactList, 'rows'>>;
   return {
     ...rest,
+    assignedSenderId: rest.assignedSenderId ?? null,
+    assignedAt: rest.assignedAt ?? null,
     total: rows.length,
     valid: rows.filter((r) => r.valid).length,
-    sent: rows.filter((r) => r.status === 'sent').length,
+    sent: rows.filter(wasEmailed).length,
     failed: rows.filter((r) => r.status === 'failed').length,
+    deleted: rows.filter((r) => r.deleted).length,
   };
+}
+
+/** The furthest email a lead has received: not sent yet, the initial email ("sent"), or a follow-up. */
+export function leadStage(row: ContactRow): LeadStage {
+  const history = stepHistory(row);
+  for (let i = CAMPAIGN_STEPS.length - 1; i > 0; i--) {
+    if (history[CAMPAIGN_STEPS[i]]?.status === 'sent') return CAMPAIGN_STEPS[i] as LeadStage;
+  }
+  return history.initial?.status === 'sent' ? 'sent' : 'not_sent';
 }

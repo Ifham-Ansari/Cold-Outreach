@@ -6,6 +6,7 @@ import { CampaignsModule } from './campaigns/campaigns.module.js';
 import { CommonModule } from './common/common.module.js';
 import { ContactsModule } from './contacts/contacts.module.js';
 import { HealthController } from './health.controller.js';
+import { TemplatesModule } from './templates/templates.module.js';
 
 @Module({
   controllers: [HealthController],
@@ -16,6 +17,7 @@ import { HealthController } from './health.controller.js';
     ContactsModule,
     AttachmentsModule,
     CampaignsModule,
+    TemplatesModule,
   ],
 })
 export class AppModule {}

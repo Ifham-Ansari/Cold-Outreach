@@ -6,11 +6,12 @@ export interface ParsedContact {
   /** Normalized (lowercase) email, or the raw cell text when it isn't a valid address. */
   email: string;
   valid: boolean;
+  extraData: Record<string, string>;
 }
 
 export interface ParsedSheet {
   sheetName: string;
-  headers: { businessName: string | null; location: string | null; email: string };
+  headers: { businessName: string | null; location: string | null; email: string; columns: string[] };
   contacts: ParsedContact[];
 }
 
@@ -44,6 +45,7 @@ export async function parseContactsWorkbook(buffer: Buffer): Promise<ParsedSheet
 
   const grid = readGrid(sheet);
   const { headerIndex, columns } = detectColumns(grid);
+  const header = grid[headerIndex];
 
   const contacts: ParsedContact[] = [];
   for (const cells of grid.slice(headerIndex + 1)) {
@@ -58,21 +60,33 @@ export async function parseContactsWorkbook(buffer: Buffer): Promise<ParsedSheet
       location,
       email: match ? match[0].toLowerCase() : rawEmail,
       valid: Boolean(match),
+      extraData: Object.fromEntries(
+        header.map((column, index) => [templateKey(column, index), cells[index] ?? '']),
+      ),
     });
   }
 
   if (contacts.length === 0) throw new WorkbookParseError('No contact rows found under the header row.');
 
-  const header = grid[headerIndex];
   return {
     sheetName: sheet.name,
     headers: {
       businessName: columns.businessName === null ? null : header[columns.businessName] || null,
       location: columns.location === null ? null : header[columns.location] || null,
       email: header[columns.email] || 'Email',
+      columns: header,
     },
     contacts,
   };
+}
+
+function templateKey(header: string, index: number): string {
+  const normalized = header
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return normalized || `column_${index + 1}`;
 }
 
 /** Rows as arrays of trimmed strings, 0-indexed by column, empty rows dropped. */

@@ -5,6 +5,8 @@ packages:
 # Its postinstall only re-checks the native binary, which pnpm already installs
 # from the platform-specific optional dependency.
 allowBuilds:
+  # Only pre-downloads the MongoDB binary the e2e tests use; it downloads on first use anyway.
+  mongodb-memory-server: false
   unrs-resolver: false
 
 # Patched versions of packages pulled in by @nestjs/platform-express and exceljs.

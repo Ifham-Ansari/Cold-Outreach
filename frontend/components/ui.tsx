@@ -253,6 +253,25 @@ export function Alert({ tone = "info", children }: { tone?: Exclude<Tone, "neutr
   );
 }
 
+/** Whether the emails being written are saved to the server. */
+export function SaveStatusText({ status }: { status: "saved" | "saving" | "error" }) {
+  return (
+    <span role="status" className={cx("text-xs", status === "error" ? "font-medium text-red-600" : "text-zinc-500")}>
+      {status === "saved" ? "All changes saved" : status === "saving" ? "Saving…" : "Couldn’t save. Retrying…"}
+    </span>
+  );
+}
+
+/** A sender's name with its email under it. Senders saved without a name show just the email. */
+export function SenderName({ account, className }: { account: { email: string; fromName?: string }; className?: string }) {
+  return (
+    <span className={cx("block min-w-0", className)}>
+      <span className="block truncate font-medium text-zinc-900">{account.fromName || account.email}</span>
+      {account.fromName && <span className="block truncate text-xs text-zinc-500">{account.email}</span>}
+    </span>
+  );
+}
+
 export function ProgressBar({ value, className }: { value: number; className?: string }) {
   return (
     <div className={cx("h-2 overflow-hidden rounded-full bg-zinc-100", className)}>

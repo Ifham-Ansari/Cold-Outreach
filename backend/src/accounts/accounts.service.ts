@@ -69,7 +69,7 @@ export class AccountsService {
       id,
       provider: dto.provider,
       email,
-      fromName: dto.fromName?.trim() ?? '',
+      fromName: dto.fromName.trim(),
       ...server,
       passwordEnc: this.crypto.encrypt(password),
       createdAt: existing?.createdAt ?? now,

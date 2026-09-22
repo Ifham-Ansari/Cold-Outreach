@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, type Account, type Attachment, type AttachmentKind } from "@/lib/api";
-import type { AttachmentChoice, Draft } from "@/lib/draft";
+import type { AttachmentChoice, StepContent } from "@/lib/draft";
 import { formatBytes } from "@/lib/format";
-import { Alert, Button, cx, Field, Input, ProgressBar, Segmented, Step, Textarea, useNotifications } from "./ui";
+import { Alert, Button, cx, Field, Input, ProgressBar, Segmented, Textarea, useNotifications } from "./ui";
 
 const PLACEHOLDERS = [
   { tag: "{{business_name}}", label: "Business name" },
@@ -20,24 +20,35 @@ const ACCEPT: Record<AttachmentKind, string> = {
   video: ".mp4,.mov,.webm,.m4v,.avi,.mkv",
 };
 
-export function ComposePanel({
-  draft,
+/** Subject and body, with buttons that insert a spreadsheet column's placeholder. */
+export function TemplateFields({
+  content,
   onChange,
-  account,
+  columns,
+  subjectPlaceholder = "Quick idea for {{business_name}}",
 }: {
-  draft: Draft;
-  onChange: (patch: Partial<Draft>) => void;
-  account: Account | null;
+  content: Pick<StepContent, "subject" | "body">;
+  onChange: (patch: Partial<StepContent>) => void;
+  /** Header row of the spreadsheet(s); each column becomes a placeholder. */
+  columns: string[];
+  subjectPlaceholder?: string;
 }) {
   const subjectRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const lastFocused = useRef<"subject" | "body">("body");
+  const placeholders = [
+    ...PLACEHOLDERS,
+    ...columns
+      .map((column) => ({ tag: `{{${placeholderKey(column)}}}`, label: column }))
+      .filter((placeholder, index, all) => all.findIndex((p) => p.tag === placeholder.tag) === index)
+      .filter((placeholder) => !PLACEHOLDERS.some((existing) => existing.tag === placeholder.tag)),
+  ];
 
   function insertPlaceholder(tag: string) {
     const field = lastFocused.current;
     const el = field === "subject" ? subjectRef.current : bodyRef.current;
     if (!el) return;
-    const value = field === "subject" ? draft.subject : draft.body;
+    const value = field === "subject" ? content.subject : content.body;
     const start = el.selectionStart ?? value.length;
     const end = el.selectionEnd ?? start;
     onChange({ [field]: value.slice(0, start) + tag + value.slice(end) });
@@ -48,66 +59,64 @@ export function ComposePanel({
   }
 
   return (
-    <Step number={3} title="Email" description="Placeholders are filled in from each row of your spreadsheet.">
-      <div className="space-y-4">
-        <Field label="Subject">
-          <Input
-            ref={subjectRef}
-            value={draft.subject}
-            maxLength={250}
-            onFocus={() => (lastFocused.current = "subject")}
-            onChange={(e) => onChange({ subject: e.target.value })}
-            placeholder="Quick idea for {{business_name}}"
-          />
-        </Field>
+    <>
+      <Field label="Subject">
+        <Input
+          ref={subjectRef}
+          value={content.subject}
+          maxLength={250}
+          onFocus={() => (lastFocused.current = "subject")}
+          onChange={(e) => onChange({ subject: e.target.value })}
+          placeholder={subjectPlaceholder}
+        />
+      </Field>
 
-        <div>
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium text-zinc-700">Body</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-zinc-500">Insert:</span>
-              {PLACEHOLDERS.map((p) => (
-                <button
-                  key={p.tag}
-                  type="button"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => insertPlaceholder(p.tag)}
-                  className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50"
-                  title={`Insert ${p.label}`}
-                >
-                  {p.tag}
-                </button>
-              ))}
-            </div>
+      <div>
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium text-zinc-700">Body</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs text-zinc-500">Insert:</span>
+            {placeholders.map((p) => (
+              <button
+                key={p.tag}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => insertPlaceholder(p.tag)}
+                className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-xs text-indigo-700 hover:border-indigo-300 hover:bg-indigo-50"
+                title={`Insert ${p.label}`}
+              >
+                {p.tag}
+              </button>
+            ))}
           </div>
-          <Textarea
-            ref={bodyRef}
-            rows={12}
-            value={draft.body}
-            onFocus={() => (lastFocused.current = "body")}
-            onChange={(e) => onChange({ body: e.target.value })}
-          />
-          <p className="mt-1 text-xs text-zinc-500">
-            Plain text; links are made clickable. Use a fallback for empty cells like{" "}
-            <code className="rounded bg-zinc-100 px-1">{"{{business_name|there}}"}</code>.
-          </p>
         </div>
-
-        <AttachmentPicker draft={draft} onChange={onChange} />
-
-        <TestEmail draft={draft} account={account} />
+        <Textarea
+          ref={bodyRef}
+          rows={12}
+          value={content.body}
+          onFocus={() => (lastFocused.current = "body")}
+          onChange={(e) => onChange({ body: e.target.value })}
+        />
+        <p className="mt-1 text-xs text-zinc-500">
+          Plain text; links are made clickable. Use a fallback for empty cells like{" "}
+          <code className="rounded bg-zinc-100 px-1">{"{{business_name|there}}"}</code>.
+        </p>
       </div>
-    </Step>
+    </>
   );
 }
 
-function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch: Partial<Draft>) => void }) {
+function placeholderKey(column: string) {
+  return column.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
+export function AttachmentPicker({ content, onChange }: { content: StepContent; onChange: (patch: Partial<StepContent>) => void }) {
   const { confirm, toast } = useNotifications();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const kind = draft.attachmentChoice === "none" ? null : draft.attachmentChoice;
+  const kind = content.attachmentChoice === "none" ? null : content.attachmentChoice;
 
   useEffect(() => {
     api.attachments
@@ -115,14 +124,14 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
       .then((list) => {
         setAttachments(list);
         // Drop a remembered attachment that no longer exists on the server.
-        if (draft.attachment && !list.some((a) => a.id === draft.attachment?.id)) onChange({ attachment: null });
+        if (content.attachment && !list.some((a) => a.id === content.attachment?.id)) onChange({ attachment: null });
       })
       .catch((err) => setError(errorText(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function choose(choice: AttachmentChoice) {
-    const keep = draft.attachment?.kind === choice ? draft.attachment : null;
+    const keep = content.attachment?.kind === choice ? content.attachment : null;
     onChange({ attachmentChoice: choice, attachment: choice === "none" ? null : keep });
     setError(null);
   }
@@ -151,7 +160,7 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
     try {
       await api.attachments.remove(attachment.id);
       setAttachments((list) => list.filter((a) => a.id !== attachment.id));
-      if (draft.attachment?.id === attachment.id) onChange({ attachment: null });
+      if (content.attachment?.id === attachment.id) onChange({ attachment: null });
       toast(`${attachment.originalName} was deleted.`, "success");
     } catch (err) {
       setError(errorText(err));
@@ -165,7 +174,7 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
       <div className="flex flex-wrap items-center justify-between gap-3">
         <span className="text-sm font-medium text-zinc-700">Attachment</span>
         <Segmented
-          value={draft.attachmentChoice}
+          value={content.attachmentChoice}
           onChange={choose}
           options={[
             { value: "none", label: "None" },
@@ -191,14 +200,14 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
                   key={a.id}
                   className={cx(
                     "flex items-center gap-3 rounded-lg border px-3 py-2",
-                    draft.attachment?.id === a.id ? "border-indigo-500 bg-indigo-50/60" : "border-zinc-200",
+                    content.attachment?.id === a.id ? "border-indigo-500 bg-indigo-50/60" : "border-zinc-200",
                   )}
                 >
                   <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
                     <input
                       type="radio"
                       name="attachment"
-                      checked={draft.attachment?.id === a.id}
+                      checked={content.attachment?.id === a.id}
                       onChange={() => onChange({ attachment: a })}
                       className="size-4 accent-indigo-600"
                     />
@@ -226,7 +235,7 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
               <span className="text-xs tabular-nums text-zinc-500">{Math.round(progress * 100)}%</span>
             </div>
           )}
-          {!draft.attachment && progress === null && (
+          {!content.attachment && progress === null && (
             <p className="text-xs text-amber-700">Pick or upload a {kind} — or switch to “None”.</p>
           )}
         </>
@@ -236,7 +245,8 @@ function AttachmentPicker({ draft, onChange }: { draft: Draft; onChange: (patch:
   );
 }
 
-function TestEmail({ draft, account }: { draft: Draft; account: Account | null }) {
+/** Sends the email to one address, filled in from a real lead: the first in `listId`, or in the sender's first lead file. */
+export function TestEmail({ content, account, listId }: { content: StepContent; account: Account | null; listId?: string }) {
   const [to, setTo] = useState("");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
@@ -247,14 +257,20 @@ function TestEmail({ draft, account }: { draft: Draft; account: Account | null }
     setSending(true);
     setResult(null);
     try {
-      await api.campaigns.sendTest({
+      const { sample } = await api.campaigns.sendTest({
         accountId: account.id,
         to: recipient,
-        subject: draft.subject,
-        body: draft.body,
-        attachmentId: draft.attachmentChoice === "none" ? null : (draft.attachment?.id ?? null),
+        subject: content.subject,
+        body: content.body,
+        attachmentId: content.attachmentChoice === "none" ? null : (content.attachment?.id ?? null),
+        listId: listId ?? null,
       });
-      setResult({ tone: "success", text: `Test email sent to ${recipient}. Placeholders use “Sample Business” / “Sample City”.` });
+      setResult({
+        tone: "success",
+        text: sample
+          ? `Test email sent to ${recipient}. Placeholders were filled in from row ${sample.row} of ${sample.fileName}${sample.name ? ` (${sample.name})` : ""}.`
+          : `Test email sent to ${recipient}. There is no lead file for this sender yet, so placeholders use “Sample Business” / “Sample City” and other columns are left as they are.`,
+      });
     } catch (err) {
       setResult({ tone: "danger", text: errorText(err) });
     } finally {
@@ -274,7 +290,7 @@ function TestEmail({ draft, account }: { draft: Draft; account: Account | null }
           className="w-64"
           aria-label="Test recipient"
         />
-        <Button onClick={send} busy={sending} disabled={!account || !recipient || !draft.subject.trim() || !draft.body.trim()}>
+        <Button onClick={send} busy={sending} disabled={!account || !recipient || !content.subject.trim() || !content.body.trim()}>
           Send test
         </Button>
       </div>

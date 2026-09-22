@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api, errorText, type Account, type AccountInput, type Provider } from "@/lib/api";
-import { Alert, Badge, Button, cx, Field, Input, Segmented, Step, useNotifications } from "./ui";
+import { Alert, Badge, Button, cx, Field, Input, Segmented, SenderName, Step, useNotifications } from "./ui";
 
 const PROVIDER_LABELS: Record<Provider, string> = {
   gmail: "Gmail",
@@ -31,9 +31,12 @@ const PROVIDER_HELP: Record<Provider, { emailPlaceholder: string; passwordLabel:
 export function SenderPanel({
   selected,
   onSelect,
+  onOpen,
 }: {
   selected: Account | null;
   onSelect: (account: Account | null) => void;
+  /** Opens the sender's outreach page. */
+  onOpen?: (account: Account) => void;
 }) {
   const { confirm, toast } = useNotifications();
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -126,15 +129,18 @@ export function SenderPanel({
                         className="size-4 accent-indigo-600"
                       />
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium text-zinc-900">
-                          {account.fromName ? `${account.fromName} <${account.email}>` : account.email}
-                        </span>
+                        <SenderName account={account} className="text-sm" />
                         <span className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-500">
                           <Badge>{PROVIDER_LABELS[account.provider]}</Badge>
                           {account.host}
                         </span>
                       </span>
                     </label>
+                    {onOpen && (
+                      <Button size="sm" variant="secondary" onClick={() => onOpen(account)}>
+                        Open
+                      </Button>
+                    )}
                     <Button size="sm" variant="ghost" busy={checking === account.id} onClick={() => verify(account)}>
                       Test
                     </Button>
@@ -178,13 +184,18 @@ function AddSenderForm({ onSaved, onCancel }: { onSaved: (account: Account) => v
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    // The browser already requires each field and checks the email format;
+    // these catch values that are only spaces.
+    const fromName = form.fromName.trim();
+    if (!fromName) return setError("Name is required.");
+    if (!form.password.trim()) return setError("Password is required.");
     setSaving(true);
     setError(null);
     try {
       const input: AccountInput =
         form.provider === "custom"
-          ? form
-          : { provider: form.provider, email: form.email, password: form.password, fromName: form.fromName };
+          ? { ...form, fromName }
+          : { provider: form.provider, email: form.email, password: form.password, fromName };
       onSaved(await api.accounts.save(input));
     } catch (err) {
       setError(errorText(err));
@@ -203,6 +214,16 @@ function AddSenderForm({ onSaved, onCancel }: { onSaved: (account: Account) => v
       <p className="text-xs text-zinc-500">{help.help}</p>
 
       <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Name" hint="Shown with this account and to recipients, e.g. “Ifham from Brandwings”.">
+          <Input
+            required
+            maxLength={100}
+            autoComplete="off"
+            value={form.fromName}
+            onChange={(e) => update({ fromName: e.target.value })}
+            placeholder="Ifham from Brandwings"
+          />
+        </Field>
         <Field label="Email address">
           <Input
             type="email"
@@ -232,10 +253,6 @@ function AddSenderForm({ onSaved, onCancel }: { onSaved: (account: Account) => v
             </button>
           </div>
         </Field>
-        <Field label="Sender name (optional)" hint="Shown to recipients, e.g. “Ifham from Brandwings”.">
-          <Input value={form.fromName} onChange={(e) => update({ fromName: e.target.value })} placeholder="Ifham from Brandwings" />
-        </Field>
-
         {form.provider === "custom" && (
           <div className="grid grid-cols-[1fr_6rem] gap-3">
             <Field label="SMTP host">

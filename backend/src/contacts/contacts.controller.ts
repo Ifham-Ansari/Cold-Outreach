@@ -1,6 +1,7 @@
 /// <reference types="multer" />
 import {
   BadRequestException,
+  Body,
   Controller,
   DefaultValuePipe,
   Delete,
@@ -14,7 +15,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ContactsService } from './contacts.service.js';
+import { ContactsService, LEAD_STAGES, type LeadStage } from './contacts.service.js';
 import { WorkbookParseError } from './xlsx-parser.js';
 
 @Controller('contacts')
@@ -47,13 +48,22 @@ export class ContactsController {
     return this.contacts.summaries();
   }
 
+  /** One page of leads; `search` matches name or email, `status` is a lead stage (not_sent, sent, followup_1 … followup_5). */
   @Get(':id')
   page(
     @Param('id') id: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('pageSize', new DefaultValuePipe(100), ParseIntPipe) pageSize: number,
+    @Query('search') search?: string,
+    @Query('status') status?: string,
   ) {
-    return this.contacts.page(id, page, Math.min(Math.max(pageSize, 10), 500));
+    if (status && !LEAD_STAGES.includes(status as LeadStage)) {
+      throw new BadRequestException(`Status must be one of: ${LEAD_STAGES.join(', ')}.`);
+    }
+    return this.contacts.page(id, page, Math.min(Math.max(pageSize, 10), 500), {
+      search: search ?? '',
+      stage: (status || undefined) as LeadStage | undefined,
+    });
   }
 
   @Get(':id/range')
@@ -64,6 +74,29 @@ export class ContactsController {
     @Query('skipAlreadySent', new DefaultValuePipe(true), ParseBoolPipe) skipAlreadySent: boolean,
   ) {
     return this.contacts.rangeStats(id, from, to, skipAlreadySent);
+  }
+
+  @Post(':id/sender')
+  assignSender(@Param('id') id: string, @Body('accountId') accountId: string | null) {
+    return this.contacts.assignSender(id, accountId || null);
+  }
+
+  @Post(':id/rows/:row/status')
+  setRowStatus(
+    @Param('id') id: string,
+    @Param('row', ParseIntPipe) row: number,
+    @Body('status') status: 'replied' | 'unsubscribed' | 'pending',
+  ) {
+    if (!['replied', 'unsubscribed', 'pending'].includes(status)) {
+      throw new BadRequestException('Status must be replied, unsubscribed, or pending.');
+    }
+    return this.contacts.setRowStatus(id, row, status);
+  }
+
+  /** Deletes one lead from the file and the database; other rows keep their numbers. */
+  @Delete(':id/rows/:row')
+  deleteRow(@Param('id') id: string, @Param('row', ParseIntPipe) row: number) {
+    return this.contacts.deleteRow(id, row);
   }
 
   @Delete(':id')

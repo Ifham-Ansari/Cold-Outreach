@@ -60,6 +60,13 @@ export class AttachmentsService {
     return attachments.map(withoutMongoId);
   }
 
+  /** The attachments that still exist among `ids`. */
+  async findMany(ids: string[]): Promise<Attachment[]> {
+    if (ids.length === 0) return [];
+    const attachments = await this.attachments.find({ _id: { $in: ids } }).toArray();
+    return attachments.map(withoutMongoId);
+  }
+
   async get(id: string): Promise<Attachment> {
     const attachment = await this.attachments.findOne({ _id: id });
     if (!attachment) throw new NotFoundException('Attachment not found. Upload it again.');

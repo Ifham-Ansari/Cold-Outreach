@@ -9,6 +9,11 @@ describe('renderTemplate', () => {
     );
   });
 
+  it('fills any spreadsheet column, including names with digits', () => {
+    const withColumns = { ...contact, email: 'hi@acme.com', extraData: { address_line_2: 'Suite 4', email: 'mailto:Hi@Acme.com' } };
+    expect(renderTemplate('{{address_line_2}} / {{email}}', withColumns)).toBe('Suite 4 / hi@acme.com');
+  });
+
   it('uses the fallback when the value is empty and leaves unknown tags alone', () => {
     expect(renderTemplate('Hi {{business_name|there}} {{unknown}}', { ...contact, businessName: ' ' })).toBe(
       'Hi there {{unknown}}',

@@ -20,13 +20,34 @@ export interface AccountInput {
   provider: Provider;
   email: string;
   password: string;
-  fromName?: string;
+  /** The sender's name. */
+  fromName: string;
   host?: string;
   port?: number;
   secure?: boolean;
 }
 
-export type RowStatus = "pending" | "sent" | "failed";
+export type RowStatus = "pending" | "sent" | "followup_1" | "followup_2" | "followup_3" | "followup_4" | "followup_5" | "completed" | "replied" | "failed" | "unsubscribed";
+
+/** The outreach sequence, in order. */
+export const CAMPAIGN_STEPS = ["initial", "followup_1", "followup_2", "followup_3", "followup_4", "followup_5"] as const;
+export type CampaignStep = (typeof CAMPAIGN_STEPS)[number];
+
+/**
+ * The emails written for the sequence: two versions of the initial email, meant
+ * for different days of the week, then the five follow-ups. Both versions are the
+ * `initial` step, so a lead gets one of them, never both.
+ */
+export const EMAIL_KEYS = ["initial", "initial_2", "followup_1", "followup_2", "followup_3", "followup_4", "followup_5"] as const;
+export type EmailKey = (typeof EMAIL_KEYS)[number];
+
+export interface StepRecord {
+  status: "sending" | "sent" | "failed";
+  campaignId: string | null;
+  attemptedAt: string | null;
+  sentAt: string | null;
+  error: string | null;
+}
 
 export interface ContactRow {
   row: number;
@@ -34,21 +55,141 @@ export interface ContactRow {
   location: string;
   email: string;
   valid: boolean;
+  extraData?: Record<string, string>;
   status: RowStatus;
+  currentStage?: string | null;
+  nextFollowupAt?: string | null;
+  steps?: Partial<Record<CampaignStep, StepRecord>>;
   lastAttemptAt: string | null;
   error: string | null;
+  /** Deleted: an empty slot that keeps the other rows' numbers. Never listed. */
+  deleted?: boolean;
 }
+
+/** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
+export const LEAD_STAGES = ["not_sent", "sent", "followup_1", "followup_2", "followup_3", "followup_4", "followup_5"] as const;
+export type LeadStage = (typeof LEAD_STAGES)[number];
 
 export interface ListSummary {
   id: string;
   fileName: string;
   sheetName: string;
   uploadedAt: string;
-  headers: { businessName: string | null; location: string | null; email: string };
+  headers: { businessName: string | null; location: string | null; email: string; columns?: string[] };
+  assignedSenderId: string | null;
+  assignedAt: string | null;
+  /** Row slots, including deleted rows, so row numbers and ranges stay the same. */
   total: number;
   valid: number;
   sent: number;
   failed: number;
+  deleted?: number;
+}
+
+export type LeadState = "not_started" | "waiting" | "ready" | "sending" | "completed" | "failed" | "skipped" | "replied" | "unsubscribed";
+
+/** Where one lead stands in the sequence, worked out by the server. */
+export interface LeadProgress {
+  state: LeadState;
+  label: string;
+  lastStep: CampaignStep | null;
+  lastSentAt: string | null;
+  nextStep: CampaignStep | null;
+  dueAt: string | null;
+  eligible: boolean;
+  note: string | null;
+}
+
+export type StepStatus = "not_started" | "ready" | "sending" | "waiting" | "sent" | "completed";
+
+export interface StepSummary {
+  step: CampaignStep;
+  label: string;
+  delayDays: number | null;
+  total: number;
+  sent: number;
+  remaining: number;
+  ready: number;
+  waiting: number;
+  sending: number;
+  failed: number;
+  nextDueAt: string | null;
+  status: StepStatus;
+}
+
+export interface OutreachOverview {
+  status: "not_started" | "in_progress" | "completed";
+  totalLeads: number;
+  contacted: number;
+  completed: number;
+  currentStep: CampaignStep | null;
+  nextStep: CampaignStep | null;
+  nextDueAt: string | null;
+  readyCount: number;
+}
+
+export interface FileProgress {
+  id: string;
+  fileName: string;
+  uploadedAt: string;
+  assignedAt: string | null;
+  columns: string[];
+  area: string | null;
+  region: string | null;
+  total: number;
+  contacted: number;
+  remaining: number;
+  completed: number;
+  ready: number;
+  currentStep: CampaignStep | null;
+  nextStep: CampaignStep | null;
+  nextDueAt: string | null;
+  status: OutreachOverview["status"] | "ready" | "sending";
+}
+
+export interface ScheduleStep {
+  step: CampaignStep;
+  label: string;
+  delayDays: number | null;
+}
+
+export interface AccountOutreach {
+  /** Server time, so countdowns follow the server's clock. */
+  now: string;
+  schedule: ScheduleStep[];
+  account: Account;
+  overview: OutreachOverview;
+  steps: StepSummary[];
+  files: FileProgress[];
+  campaigns: Campaign[];
+}
+
+export interface OutreachIndex {
+  now: string;
+  schedule: ScheduleStep[];
+  accounts: { account: Account; fileCount: number; sending: boolean; overview: OutreachOverview; steps: StepSummary[] }[];
+}
+
+export interface EligibleLead {
+  listId: string;
+  fileName: string;
+  row: number;
+  businessName: string;
+  location: string;
+  email: string;
+  state: LeadState;
+  lastSentAt: string | null;
+  dueAt: string | null;
+  note: string | null;
+}
+
+export interface OutreachFilePage {
+  now: string;
+  file: FileProgress;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  rows: (ContactRow & { progress: LeadProgress })[];
 }
 
 export interface ContactsPage {
@@ -56,6 +197,10 @@ export interface ContactsPage {
   page: number;
   pageSize: number;
   totalPages: number;
+  /** Leads matching the search and status. */
+  matching: number;
+  /** Leads matching the search, in total and at each status. */
+  counts: Record<LeadStage | "all", number>;
   rows: ContactRow[];
 }
 
@@ -65,9 +210,41 @@ export interface RangeStats {
   invalid: number;
   alreadySent: number;
   duplicates: number;
+  unsubscribed?: number;
+  deleted?: number;
 }
 
 export type AttachmentKind = "document" | "video";
+export type AttachmentChoice = "none" | AttachmentKind;
+
+/** An email being written, as saved in the database. */
+export interface EmailTemplate {
+  subject: string;
+  body: string;
+  attachmentChoice: AttachmentChoice;
+  /** Null when none was picked, or the saved one was deleted. */
+  attachment: Attachment | null;
+}
+
+export type EmailTemplateInput = Omit<EmailTemplate, "attachment"> & { attachmentId: string | null };
+
+export interface AccountTemplate {
+  steps: Record<EmailKey, EmailTemplate>;
+  delaySeconds: number | null;
+  updatedAt: string;
+}
+
+export interface CampaignsTemplate extends EmailTemplate {
+  delaySeconds: number | null;
+  skipAlreadySent: boolean | null;
+  updatedAt: string;
+}
+
+/** `exists` is false until something has been saved. */
+export interface SavedTemplate<T> {
+  exists: boolean;
+  template: T | null;
+}
 
 export interface Attachment {
   id: string;
@@ -78,7 +255,8 @@ export interface Attachment {
   uploadedAt: string;
 }
 
-export type CampaignStatus = "running" | "completed" | "cancelled" | "stopped" | "interrupted";
+/** `scheduled` and `paused` are only used by bulk sends from the Bulk Send page. */
+export type CampaignStatus = "scheduled" | "running" | "paused" | "completed" | "cancelled" | "stopped" | "interrupted";
 
 export interface CampaignLogEntry {
   row: number;
@@ -95,9 +273,15 @@ export interface Campaign {
   accountEmail: string;
   listId: string;
   listName: string;
-  fromRow: number;
-  toRow: number;
+  /** Step of the sequence this campaign sends. */
+  step: CampaignStep;
+  /** Which written email it sends, when that isn't simply `step` (`initial_2`: the second version of the initial email). */
+  email?: EmailKey;
+  /** Row range when started from the Campaigns page; null when leads were picked on a sender's page. */
+  fromRow: number | null;
+  toRow: number | null;
   subject: string;
+  campaignName: string;
   attachmentName: string | null;
   delaySeconds: number;
   status: CampaignStatus;
@@ -114,6 +298,74 @@ export interface Campaign {
   createdAt: string;
   finishedAt: string | null;
   log?: CampaignLogEntry[];
+  /** Started from the Bulk Send page. */
+  bulk?: boolean;
+  /** Bulk sends: when sending starts. */
+  startAt?: string | null;
+}
+
+export type BulkStatus = "ready" | "scheduled" | "waiting" | "sending" | "paused" | "completed" | "failed";
+
+export interface BulkFile {
+  id: string;
+  fileName: string;
+  rows: number;
+  /** Per step: every row up to this one has been handled (0 before the first bulk send). */
+  lastSentRows: Record<CampaignStep, number>;
+}
+
+/** A sender's Bulk Send settings, as last used. */
+export interface BulkSettings {
+  listId: string | null;
+  /** Either version of the initial email, or a follow-up. */
+  step: EmailKey;
+  startAt: string | null;
+  delaySeconds: number;
+  fromRow: number;
+  toRow: number;
+  updatedAt: string;
+}
+
+export interface BulkSender {
+  account: Account;
+  files: BulkFile[];
+  assignedLeads: number;
+  settings: BulkSettings | null;
+  defaultDelaySeconds: number;
+  /** The sender's newest bulk send; every row up to `processedThrough` has been handled. */
+  campaign: (Campaign & { processedThrough: number }) | null;
+  status: BulkStatus;
+  /** Another campaign this sender is sending right now; a bulk send waits for it. */
+  busyWith: string | null;
+  /** Free-text notes about the sender, written on the Bulk Send page. */
+  notes: string;
+}
+
+export interface BulkOverview {
+  now: string;
+  senders: BulkSender[];
+}
+
+export interface BulkTarget {
+  listId: string;
+  /** Either version of the initial email, or a follow-up. */
+  step: EmailKey;
+  fromRow: number;
+  toRow: number;
+  /** Null to start right away. */
+  startAt: string | null;
+}
+
+export interface BulkPreview {
+  /** The time eligibility was worked out for: the start time, or now. */
+  at: string;
+  total: number;
+  toSend: number;
+  skipped: { reason: string; count: number }[];
+  /** When the first lead that isn't due yet becomes due. */
+  nextDueAt: string | null;
+  content: { subject: string; body: string; attachmentName: string | null; source: "sender" | "campaigns" } | null;
+  contentError: string | null;
 }
 
 export interface RunResult {
@@ -135,6 +387,16 @@ export interface CampaignInput extends EmailContent {
   toRow: number;
   delaySeconds: number;
   skipAlreadySent: boolean;
+  campaignName?: string;
+  /** Either version of the initial email (the default) or a follow-up, sent only to leads due for it. */
+  email?: EmailKey;
+}
+
+export interface StepCampaignInput extends EmailContent {
+  step: CampaignStep;
+  email?: EmailKey;
+  leads: { listId: string; row: number }[];
+  delaySeconds: number;
 }
 
 export class ApiError extends Error {
@@ -218,6 +480,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 const post = <T>(path: string, body?: unknown) =>
   request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
+/** Saves also finish when the tab is being closed; browsers only allow that for bodies under 64 KB. */
+const put = <T>(path: string, body: unknown) => {
+  const json = JSON.stringify(body);
+  return request<T>(path, { method: "PUT", body: json, keepalive: json.length < 60_000 });
+};
+
 /**
  * Sends the file straight from the browser to Vercel Blob (Vercel Functions reject
  * request bodies over 4.5 MB), then saves it as an attachment on the backend.
@@ -279,11 +547,21 @@ export const api = {
   contacts: {
     list: () => request<ListSummary[]>("/contacts"),
     upload: (file: File, onProgress?: (f: number) => void) => upload<ListSummary>("/contacts/upload", file, onProgress),
-    page: (id: string, page: number, pageSize = 100) =>
-      request<ContactsPage>(`/contacts/${id}?page=${page}&pageSize=${pageSize}`),
+    /** `search` matches name or email; `status` keeps leads at one stage. */
+    page: (id: string, page: number, pageSize = 100, filter: { search?: string; status?: LeadStage | null } = {}) => {
+      const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (filter.search?.trim()) query.set("search", filter.search.trim());
+      if (filter.status) query.set("status", filter.status);
+      return request<ContactsPage>(`/contacts/${id}?${query}`);
+    },
     range: (id: string, from: number, to: number, skipAlreadySent: boolean) =>
       request<RangeStats>(`/contacts/${id}/range?from=${from}&to=${to}&skipAlreadySent=${skipAlreadySent}`),
+    assignSender: (id: string, accountId: string | null) => post<ListSummary>(`/contacts/${id}/sender`, { accountId }),
+    setRowStatus: (id: string, row: number, status: "replied" | "unsubscribed" | "pending") =>
+      post<{ ok: true }>(`/contacts/${id}/rows/${row}/status`, { status }),
     remove: (id: string) => request<{ ok: true }>(`/contacts/${id}`, { method: "DELETE" }),
+    /** Deletes one lead from the file and the database; other rows keep their numbers. */
+    removeRow: (id: string, row: number) => request<ListSummary>(`/contacts/${id}/rows/${row}`, { method: "DELETE" }),
   },
   attachments: {
     list: () => request<Attachment[]>("/attachments"),
@@ -294,10 +572,43 @@ export const api = {
     list: () => request<Campaign[]>("/campaigns"),
     get: (id: string) => request<Campaign>(`/campaigns/${id}`),
     start: (input: CampaignInput) => post<Campaign>("/campaigns", input),
+    /** Sends one step of the sequence to leads picked on a sender's page. */
+    startStep: (input: StepCampaignInput) => post<Campaign>("/campaigns/step", input),
     /** Sends emails for up to ~3 minutes per call; call again after retryAfterMs until it finishes. */
     run: (id: string) => post<RunResult>(`/campaigns/${id}/run`),
     cancel: (id: string) => post<Campaign>(`/campaigns/${id}/cancel`),
-    sendTest: (input: EmailContent & { to: string }) => post<{ ok: true; messageId: string }>("/campaigns/test", input),
+    pause: (id: string) => post<Campaign>(`/campaigns/${id}/pause`),
+    resume: (id: string) => post<Campaign>(`/campaigns/${id}/resume`),
+    /** `sample` is the lead whose data filled in the placeholders, or null when there is no lead file yet. */
+    sendTest: (input: EmailContent & { to: string; listId?: string | null }) =>
+      post<{ ok: true; messageId: string; sample: { fileName: string; row: number; name: string } | null }>("/campaigns/test", input),
+  },
+  bulk: {
+    overview: () => request<BulkOverview>("/bulk-send"),
+    preview: (accountId: string, { startAt, ...target }: BulkTarget) => {
+      const query = new URLSearchParams({ listId: target.listId, step: target.step, fromRow: String(target.fromRow), toRow: String(target.toRow) });
+      if (startAt) query.set("startAt", startAt);
+      return request<BulkPreview>(`/bulk-send/${accountId}/preview?${query}`);
+    },
+    saveNotes: (accountId: string, notes: string) => put<{ notes: string }>(`/bulk-send/${accountId}/notes`, { notes }),
+    /** Starts or schedules the bulk send; the dashboard then keeps it running (see lib/campaign-runner). */
+    start: (accountId: string, input: BulkTarget & { delaySeconds: number }) => post<Campaign>(`/bulk-send/${accountId}/start`, input),
+  },
+  templates: {
+    campaigns: () => request<SavedTemplate<CampaignsTemplate>>("/templates/campaigns"),
+    saveCampaigns: (input: EmailTemplateInput & { delaySeconds?: number; skipAlreadySent?: boolean }) =>
+      put<SavedTemplate<CampaignsTemplate>>("/templates/campaigns", input),
+    account: (accountId: string) => request<SavedTemplate<AccountTemplate>>(`/templates/accounts/${accountId}`),
+    saveAccount: (accountId: string, input: { steps: Record<EmailKey, EmailTemplateInput>; delaySeconds?: number }) =>
+      put<SavedTemplate<AccountTemplate>>(`/templates/accounts/${accountId}`, input),
+  },
+  outreach: {
+    index: () => request<OutreachIndex>("/outreach"),
+    account: (accountId: string) => request<AccountOutreach>(`/outreach/${accountId}`),
+    eligible: (accountId: string, step: CampaignStep) =>
+      request<{ now: string; step: CampaignStep; leads: EligibleLead[] }>(`/outreach/${accountId}/eligible?step=${step}`),
+    file: (accountId: string, listId: string, page: number, pageSize = 100) =>
+      request<OutreachFilePage>(`/outreach/${accountId}/files/${listId}?page=${page}&pageSize=${pageSize}`),
   },
 };
 

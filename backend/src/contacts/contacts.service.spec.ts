@@ -20,7 +20,7 @@ function listWith(rows: ContactRow[]): ContactList {
     fileName: 'leads.xlsx',
     sheetName: 'Sheet1',
     uploadedAt: new Date().toISOString(),
-    headers: { businessName: 'Name', location: null, email: 'Email' },
+    headers: { businessName: 'Name', location: null, email: 'Email', columns: ['Name', 'Email'] },
     rows,
   };
 }
@@ -49,6 +49,24 @@ describe('planRange', () => {
   it('resends already-emailed rows when asked to', () => {
     const plan = planRange(list, 1, 1, false);
     expect(plan[0].action).toBe('send');
+  });
+
+  it('counts leads further along the sequence as already emailed, and never emails unsubscribed leads', () => {
+    const sentAt = '2026-09-21T16:00:00.000Z';
+    const sent = { status: 'sent' as const, campaignId: 'c', attemptedAt: sentAt, sentAt, error: null };
+    const progressed = listWith([
+      row(1, 'a@x.com', { status: 'sent', steps: { initial: sent, followup_1: sent }, currentStage: 'followup_1' }),
+      row(2, 'b@x.com', { status: 'replied', steps: { initial: sent } }),
+      row(3, 'c@x.com', { status: 'unsubscribed' }),
+      row(4, 'd@x.com'),
+    ]);
+    expect(planRange(progressed, 1, 4, true).map((p) => p.reason)).toEqual([
+      'Already emailed',
+      'Already emailed',
+      'Unsubscribed',
+      null,
+    ]);
+    expect(planRange(progressed, 3, 3, false)[0].reason).toBe('Unsubscribed');
   });
 
   it('rejects ranges outside the list', () => {

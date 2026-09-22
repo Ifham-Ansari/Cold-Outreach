@@ -1,12 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorText, type ContactRow, type ContactsPage, type ListSummary } from "@/lib/api";
-import { formatBytes, formatDateTime, formatNumber } from "@/lib/format";
-import { EMPTY_RANGE, parseRange, toRangeInput, type RangeInput } from "@/lib/range";
-import { Alert, Badge, Button, cx, Input, ProgressBar, Spinner, Step, useNotifications } from "./ui";
+import { api, errorText, type Account, type ListSummary } from "@/lib/api";
+import { formatBytes, formatDateTime, formatNumber, senderLabel } from "@/lib/format";
+import { EMPTY_RANGE, type RangeInput } from "@/lib/range";
+import { LeadsBrowser } from "./leads-browser";
+import { Alert, Badge, Button, cx, ProgressBar, Step, useNotifications } from "./ui";
 
-const PAGE_SIZE = 100;
 /** Matches the backend limit; Vercel rejects request bodies over 4.5 MB. */
 const MAX_LIST_BYTES = 4 * 1024 * 1024;
 
@@ -16,26 +16,28 @@ export function ContactsPanel({
   rangeInput,
   onRangeChange,
   refreshKey,
+  onSelectSender,
+  onStartCampaign,
+  onOpenAccount,
 }: {
   list: ListSummary | null;
   onListChange: (list: ListSummary | null) => void;
   rangeInput: RangeInput;
   onRangeChange: (range: RangeInput) => void;
   refreshKey: number;
+  onSelectSender: (account: Account | null) => void;
+  onStartCampaign: () => void;
+  /** Opens the outreach page of the sender a file is assigned to. */
+  onOpenAccount?: (accountId: string) => void;
 }) {
   const { confirm, toast } = useNotifications();
   const [lists, setLists] = useState<ListSummary[]>([]);
-  const [page, setPage] = useState(1);
-  const [data, setData] = useState<ContactsPage | null>(null);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [anchor, setAnchor] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const listId = list?.id ?? null;
-  const total = list?.total ?? 0;
-  const { range, error: rangeError } = parseRange(rangeInput, total);
-  const loading = listId !== null && !error && (data?.list.id !== listId || data.page !== page);
 
   useEffect(() => {
     api.contacts
@@ -50,29 +52,19 @@ export function ContactsPanel({
   }, []);
 
   useEffect(() => {
-    if (!listId) return;
-    let cancelled = false;
-    api.contacts
-      .page(listId, page, PAGE_SIZE)
-      .then((result) => {
-        if (cancelled) return;
-        setData(result);
-        onListChange(result.list);
-        setLists((current) => current.map((l) => (l.id === result.list.id ? result.list : l)));
-      })
-      .catch((err) => !cancelled && setError(errorText(err)));
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [listId, page, refreshKey]);
+    api.accounts.list().then(setAccounts).catch((err) => setError(errorText(err)));
+  }, []);
 
   function chooseList(next: ListSummary | null) {
     onListChange(next);
     onRangeChange(EMPTY_RANGE);
-    setAnchor(null);
-    setPage(1);
     setError(null);
+  }
+
+  /** The table reports the file's latest counts after each page load or deleted row. */
+  function listLoaded(summary: ListSummary) {
+    onListChange(summary);
+    setLists((current) => current.map((item) => (item.id === summary.id ? summary : item)));
   }
 
   async function upload(file: File) {
@@ -83,25 +75,48 @@ export function ContactsPanel({
     }
     setError(null);
     setUploadProgress(0);
+    let summary: ListSummary;
     try {
-      const summary = await api.contacts.upload(file, setUploadProgress);
+      summary = await api.contacts.upload(file, setUploadProgress);
       setLists((current) => [summary, ...current]);
       chooseList(summary);
     } catch (err) {
       setError(errorText(err));
+      return;
     } finally {
       setUploadProgress(null);
       if (fileInput.current) fileInput.current.value = "";
     }
+    await promptAssignment(summary);
+  }
+
+  /** Right after an import, asks which sender the whole file belongs to. */
+  async function promptAssignment(summary: ListSummary) {
+    if (accounts.length === 0) return;
+    let chosen = accounts[0].id;
+    const confirmed = await confirm({
+      title: "Assign this file to:",
+      description: (
+        <AssignChoice
+          summary={summary}
+          accounts={accounts}
+          onChange={(accountId) => {
+            chosen = accountId;
+          }}
+        />
+      ),
+      confirmLabel: "Assign file",
+      tone: "primary",
+    });
+    if (confirmed) await assignSender(chosen, summary);
   }
 
   async function removeList() {
-    if (!list || !(await confirm({ title: "Delete contact list?", description: `Delete "${list.fileName}" and its sent/failed history from this app?`, confirmLabel: "Delete", tone: "danger" }))) return;
+    if (!list || !(await confirm({ title: "Delete contact list?", description: `Delete "${list.fileName}"? All of its leads and their send history are removed from the database. This can't be undone.`, confirmLabel: "Delete", tone: "danger" }))) return;
     try {
       await api.contacts.remove(list.id);
       const rest = lists.filter((l) => l.id !== list.id);
       setLists(rest);
-      setData(null);
       chooseList(rest[0] ?? null);
       toast(`${list.fileName} was deleted.`, "success");
     } catch (err) {
@@ -109,33 +124,24 @@ export function ContactsPanel({
     }
   }
 
-  function selectRange(from: number, to: number) {
-    onRangeChange(toRangeInput({ from, to }));
-    setAnchor(null);
-    setPage(Math.ceil(from / PAGE_SIZE));
-  }
-
-  /** First click marks the start row, second click the end row. Shift-click extends. */
-  function clickRow(row: number, shiftKey: boolean) {
-    const start = anchor ?? (shiftKey ? range?.from : undefined);
-    if (start !== undefined) {
-      onRangeChange(toRangeInput({ from: Math.min(start, row), to: Math.max(start, row) }));
-      setAnchor(null);
-    } else {
-      onRangeChange(toRangeInput({ from: row, to: row }));
-      setAnchor(row);
+  async function assignSender(accountId: string, target: ListSummary | null = list) {
+    if (!target) return;
+    try {
+      const updated = await api.contacts.assignSender(target.id, accountId || null);
+      onListChange(updated);
+      setLists((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      onSelectSender(accounts.find((account) => account.id === accountId) ?? null);
+      toast(accountId ? "Sender assigned to this lead file." : "Sender assignment cleared.", "success");
+    } catch (err) {
+      setError(errorText(err));
     }
   }
-
-  const pageStart = (page - 1) * PAGE_SIZE + 1;
-  const pageEnd = Math.min(page * PAGE_SIZE, total);
-  const batchSize = range ? range.to - range.from + 1 : PAGE_SIZE;
 
   return (
     <Step
       number={2}
-      title="Contacts"
-      description="Upload an .xlsx file with Business Name, Location and Email columns, then choose which rows to email."
+      title="Import Leads"
+      description="Each XLSX remains a separate lead file. Upload, assign one sender, then start a campaign for that file."
       actions={
         <>
           {lists.length > 0 && (
@@ -159,8 +165,8 @@ export function ContactsPanel({
             className="hidden"
             onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
           />
-          <Button variant="primary" busy={uploadProgress !== null} onClick={() => fileInput.current?.click()}>
-            Upload .xlsx
+            <Button variant="primary" busy={uploadProgress !== null} onClick={() => fileInput.current?.click()}>
+            Import XLSX
           </Button>
         </>
       }
@@ -175,7 +181,7 @@ export function ContactsPanel({
             onClick={() => fileInput.current?.click()}
             className="flex w-full flex-col items-center gap-1 rounded-lg border-2 border-dashed border-zinc-300 px-4 py-10 text-center hover:border-indigo-400 hover:bg-indigo-50/30"
           >
-            <span className="text-sm font-medium text-zinc-800">Click to upload your leads spreadsheet</span>
+            <span className="text-sm font-medium text-zinc-800">Import an XLSX lead file</span>
             <span className="text-xs text-zinc-500">.xlsx with a header row: Business Name · Location · Email</span>
           </button>
         )}
@@ -188,6 +194,7 @@ export function ContactsPanel({
               <span>{formatNumber(list.valid)} valid emails</span>
               <span className="text-emerald-700">{formatNumber(list.sent)} sent</span>
               {list.failed > 0 && <span className="text-red-700">{formatNumber(list.failed)} failed</span>}
+              {(list.deleted ?? 0) > 0 && <span className="text-zinc-500">{formatNumber(list.deleted ?? 0)} deleted</span>}
               <span className="text-xs text-zinc-400">
                 Columns: {list.headers.businessName ?? "—"} / {list.headers.location ?? "—"} / {list.headers.email} · uploaded{" "}
                 {formatDateTime(list.uploadedAt)}
@@ -195,65 +202,42 @@ export function ContactsPanel({
               <Button size="sm" variant="ghost" className="ml-auto" onClick={removeList}>
                 Delete list
               </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  // The Campaigns page opens on this file's sender.
+                  onSelectSender(accounts.find((account) => account.id === list.assignedSenderId) ?? null);
+                  onStartCampaign();
+                }}
+                disabled={!list.assignedSenderId}
+              >
+                Start campaign
+              </Button>
             </div>
 
-            <RangeControls
-              rangeInput={rangeInput}
-              onRangeChange={(r) => {
-                onRangeChange(r);
-                setAnchor(null);
-              }}
-              count={range ? batchSize : null}
-              error={rangeError}
-              onThisPage={() => selectRange(pageStart, pageEnd)}
-              onNextBatch={
-                range
-                  ? range.to < total
-                    ? () => selectRange(range.to + 1, Math.min(total, range.to + batchSize))
-                    : undefined
-                  : () => selectRange(1, Math.min(total, PAGE_SIZE))
-              }
-              nextLabel={range ? `Next ${formatNumber(batchSize)} rows` : `First ${Math.min(total, PAGE_SIZE)} rows`}
-            />
-            <p className="text-xs text-zinc-500">
-              {anchor !== null
-                ? `Start set to row ${anchor}. Now click the last row you want to email.`
-                : "Tip: click a row to set the start, then click another row (on any page) to set the end."}
-            </p>
-
-            <ContactsTable
-              rows={data?.list.id === listId ? data.rows : []}
-              loading={loading}
-              range={range}
-              anchor={anchor}
-              onRowClick={clickRow}
-            />
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-zinc-600">
-              <span>
-                Rows {formatNumber(pageStart)}–{formatNumber(pageEnd)} of {formatNumber(total)}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-                  ← Prev
+            <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2.5 text-sm">
+              <label className="font-medium text-zinc-700" htmlFor="assigned-sender">Assigned sender</label>
+              <select
+                id="assigned-sender"
+                value={list.assignedSenderId ?? ""}
+                onChange={(event) => void assignSender(event.target.value)}
+                className="min-w-64 rounded-lg border border-zinc-300 bg-white px-2.5 py-2 text-sm text-zinc-700"
+              >
+                <option value="">Select a sender account</option>
+                {accounts.map((account) => <option key={account.id} value={account.id}>{senderLabel(account)}</option>)}
+              </select>
+              {!list.assignedSenderId && <Badge tone="warning">Sender unavailable</Badge>}
+              {list.assignedSenderId && !accounts.some((account) => account.id === list.assignedSenderId) && <Badge tone="danger">Sender unavailable</Badge>}
+              {list.assignedSenderId && onOpenAccount && accounts.some((account) => account.id === list.assignedSenderId) && (
+                <Button size="sm" variant="secondary" onClick={() => onOpenAccount(list.assignedSenderId!)}>
+                  Open sender page
                 </Button>
-                <select
-                  value={page}
-                  onChange={(e) => setPage(Number(e.target.value))}
-                  className="rounded-md border border-zinc-300 bg-white px-2 py-1 text-xs"
-                  aria-label="Page"
-                >
-                  {Array.from({ length: data?.totalPages ?? 1 }, (_, i) => (
-                    <option key={i + 1} value={i + 1}>
-                      Page {i + 1} of {data?.totalPages ?? 1}
-                    </option>
-                  ))}
-                </select>
-                <Button size="sm" disabled={page >= (data?.totalPages ?? 1)} onClick={() => setPage(page + 1)}>
-                  Next →
-                </Button>
-              </div>
+              )}
+              <span className="text-xs text-zinc-500">All initial emails and follow-ups for this file use this SMTP account.</span>
             </div>
+
+            <LeadsBrowser key={list.id} list={list} rangeInput={rangeInput} onRangeChange={onRangeChange} refreshKey={refreshKey} onListLoaded={listLoaded} canDelete />
           </>
         )}
       </div>
@@ -261,151 +245,30 @@ export function ContactsPanel({
   );
 }
 
-function RangeControls({
-  rangeInput,
-  onRangeChange,
-  count,
-  error,
-  onThisPage,
-  onNextBatch,
-  nextLabel,
-}: {
-  rangeInput: RangeInput;
-  onRangeChange: (range: RangeInput) => void;
-  count: number | null;
-  error: string | null;
-  onThisPage: () => void;
-  onNextBatch?: () => void;
-  nextLabel: string;
-}) {
+function AssignChoice({ summary, accounts, onChange }: { summary: ListSummary; accounts: Account[]; onChange: (accountId: string) => void }) {
+  const [chosen, setChosen] = useState(accounts[0]?.id ?? "");
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-zinc-50 px-3 py-2.5">
-      <span className="text-sm font-medium text-zinc-700">Send to rows</span>
-      <Input
-        type="number"
-        min={1}
-        placeholder="From"
-        value={rangeInput.from}
-        onChange={(e) => onRangeChange({ ...rangeInput, from: e.target.value })}
-        className="w-24"
-        aria-label="From row"
-      />
-      <span className="text-sm text-zinc-500">to</span>
-      <Input
-        type="number"
-        min={1}
-        placeholder="To"
-        value={rangeInput.to}
-        onChange={(e) => onRangeChange({ ...rangeInput, to: e.target.value })}
-        className="w-24"
-        aria-label="To row"
-      />
-      {count !== null && <Badge tone="info">{formatNumber(count)} rows selected</Badge>}
-      {error && <span className="text-sm text-red-600">{error}</span>}
-      <div className="ml-auto flex flex-wrap gap-2">
-        <Button size="sm" onClick={onThisPage}>
-          Select this page
-        </Button>
-        <Button size="sm" onClick={onNextBatch} disabled={!onNextBatch}>
-          {nextLabel}
-        </Button>
-        <Button size="sm" variant="ghost" onClick={() => onRangeChange(EMPTY_RANGE)}>
-          Clear
-        </Button>
+    <div className="space-y-3">
+      <p>
+        All {formatNumber(summary.total)} leads in <span className="font-medium text-zinc-800">{summary.fileName}</span> will be emailed from this sender. You can change it later.
+      </p>
+      <div className="space-y-1.5">
+        {accounts.map((account) => (
+          <label key={account.id} className={cx("flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2", chosen === account.id ? "border-indigo-500 bg-indigo-50/60" : "border-zinc-200")}>
+            <input
+              type="radio"
+              name="assign-file-to"
+              checked={chosen === account.id}
+              onChange={() => {
+                setChosen(account.id);
+                onChange(account.id);
+              }}
+              className="size-4 accent-indigo-600"
+            />
+            <span className="truncate text-zinc-800">{senderLabel(account)}</span>
+          </label>
+        ))}
       </div>
     </div>
   );
-}
-
-function ContactsTable({
-  rows,
-  loading,
-  range,
-  anchor,
-  onRowClick,
-}: {
-  rows: ContactRow[];
-  loading: boolean;
-  range: { from: number; to: number } | null;
-  anchor: number | null;
-  onRowClick: (row: number, shiftKey: boolean) => void;
-}) {
-  return (
-    <div className="relative max-h-140 overflow-auto rounded-lg border border-zinc-200">
-      {loading && (
-        <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/60 pt-16">
-          <Spinner className="size-5 text-indigo-600" />
-        </div>
-      )}
-      <table className="w-full min-w-160 text-left text-sm">
-        <thead className="sticky top-0 z-10 bg-zinc-50 text-xs uppercase tracking-wide text-zinc-500">
-          <tr>
-            <th className="w-16 px-3 py-2 font-medium">#</th>
-            <th className="px-3 py-2 font-medium">Business name</th>
-            <th className="px-3 py-2 font-medium">Location</th>
-            <th className="px-3 py-2 font-medium">Email</th>
-            <th className="w-28 px-3 py-2 font-medium">Status</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-zinc-100">
-          {rows.map((contact) => {
-            const inRange = range !== null && contact.row >= range.from && contact.row <= range.to;
-            return (
-              <tr
-                key={contact.row}
-                onClick={(e) => onRowClick(contact.row, e.shiftKey)}
-                className={cx(
-                  "cursor-pointer select-none",
-                  inRange ? "bg-indigo-50 hover:bg-indigo-100/70" : "hover:bg-zinc-50",
-                  anchor === contact.row && "outline-2 -outline-offset-2 outline-indigo-500",
-                )}
-              >
-                <td className={cx("px-3 py-2 tabular-nums", inRange ? "font-semibold text-indigo-700" : "text-zinc-400")}>
-                  {contact.row}
-                </td>
-                <td className="max-w-64 truncate px-3 py-2 text-zinc-900" title={contact.businessName}>
-                  {contact.businessName || <span className="text-zinc-300">—</span>}
-                </td>
-                <td className="max-w-56 truncate px-3 py-2 text-zinc-600" title={contact.location}>
-                  {contact.location || <span className="text-zinc-300">—</span>}
-                </td>
-                <td className={cx("max-w-64 truncate px-3 py-2", contact.valid ? "text-zinc-700" : "text-amber-700")} title={contact.email}>
-                  {contact.email || <span className="text-zinc-300">—</span>}
-                </td>
-                <td className="px-3 py-2">
-                  <StatusBadge contact={contact} />
-                </td>
-              </tr>
-            );
-          })}
-          {rows.length === 0 && !loading && (
-            <tr>
-              <td colSpan={5} className="px-3 py-10 text-center text-zinc-400">
-                No rows on this page.
-              </td>
-            </tr>
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function StatusBadge({ contact }: { contact: ContactRow }) {
-  if (!contact.valid) return <Badge tone="warning">Invalid email</Badge>;
-  if (contact.status === "sent") {
-    return (
-      <Badge tone="success" title={contact.lastAttemptAt ? `Sent ${formatDateTime(contact.lastAttemptAt)}` : undefined}>
-        Sent
-      </Badge>
-    );
-  }
-  if (contact.status === "failed") {
-    return (
-      <Badge tone="danger" title={contact.error ?? undefined}>
-        Failed
-      </Badge>
-    );
-  }
-  return <Badge>Not sent</Badge>;
 }
