@@ -82,6 +82,71 @@ export interface LeadListRow {
   lastSentAt: string | null;
 }
 
+/** The dashboard's numbers, across every lead of every file. */
+export interface LeadStats {
+  totals: {
+    /** Leads in every file, deleted rows left out. */
+    leads: number;
+    /** Leads that were sent the initial email. */
+    emailed: number;
+    replied: number;
+    conversation: number;
+    won: number;
+    lost: number;
+    outOfCampaign: number;
+    unsubscribed: number;
+  };
+  /** Leads that were sent each email of the sequence. */
+  steps: { step: CampaignStep; sent: number }[];
+  /** Emails sent per day, oldest first, in the browser's time zone. */
+  daily: { date: string; initial: number; followups: number }[];
+}
+
+/** Counts for a group of leads on the Analytics page. */
+export interface AnalyticsCounts {
+  /** Leads, deleted rows left out. */
+  leads: number;
+  /** Leads that were sent the initial email. */
+  emailed: number;
+  replied: number;
+  conversation: number;
+  won: number;
+  lost: number;
+  outOfCampaign: number;
+  unsubscribed: number;
+  /** Leads without a valid email address. */
+  invalid: number;
+  /** Emails sent, the initial one and follow-ups. */
+  emailsSent: number;
+  followupsSent: number;
+  /** Emails whose last attempt failed and that haven't been sent since. */
+  failed: number;
+}
+
+/** Everything the Analytics page shows, across every lead of every file. */
+export interface LeadAnalytics {
+  totals: AnalyticsCounts;
+  /** Per email of the sequence: leads it was sent to, and leads whose send failed. */
+  steps: { step: CampaignStep; sent: number; failed: number }[];
+  /** The leads marked replied, split by their outcome; the buckets add up to `replied`. */
+  afterReply: {
+    replied: number;
+    won: number;
+    conversation: number;
+    lost: number;
+    outOfCampaign: number;
+    noOutcome: number;
+    /** Leads with an outcome (won, lost, conversation) that aren't marked replied, so aren't counted here. */
+    outcomeWithoutReply: number;
+  };
+  /** Replied leads by the last email they had been sent; `none` for leads marked replied before any email. */
+  repliesByLastStep: { step: CampaignStep | 'none'; replied: number }[];
+  bySender: ({ senderId: string | null; files: number } & AnalyticsCounts)[];
+  byFile: ({ listId: string; fileName: string; senderId: string | null; uploadedAt: string } & AnalyticsCounts)[];
+  /** Emails sent per day, oldest first, in the browser's time zone. */
+  daily: { date: string; initial: number; followups: number }[];
+}
+
 export interface LeadsFilter {
   search?: string;
   /** An outcome, or `none` for leads without one. */
@@ -365,6 +430,188 @@ export class ContactsService {
     const current = Math.min(Math.max(1, page), totalPages);
     const start = (current - 1) * pageSize;
     return { page: current, pageSize, totalPages, matching: matching.length, counts, repliedCounts, rows: matching.slice(start, start + pageSize) };
+  }
+
+  /**
+   * The dashboard's numbers: leads, replies and outcomes, how many leads got
+   * each email of the sequence, and emails sent per day over the last `days`
+   * days. Days follow the browser's time zone (`tzOffset` as from
+   * `Date.getTimezoneOffset()`, in minutes).
+   */
+  async stats(days: number, tzOffset: number, now = Date.now()): Promise<LeadStats> {
+    const lists = await this.lists
+      .find(
+        {},
+        {
+          projection: {
+            'rows.status': 1,
+            'rows.steps': 1,
+            'rows.lastAttemptAt': 1,
+            'rows.error': 1,
+            'rows.outcome': 1,
+            'rows.deleted': 1,
+          },
+        },
+      )
+      .toArray();
+
+    const DAY = 24 * 60 * 60 * 1000;
+    const localDay = (ms: number) => Math.floor((ms - tzOffset * 60_000) / DAY);
+    const today = localDay(now);
+    const daily = Array.from({ length: days }, (_, i) => ({
+      date: new Date((today - days + 1 + i) * DAY).toISOString().slice(0, 10),
+      initial: 0,
+      followups: 0,
+    }));
+    const totals = { leads: 0, emailed: 0, replied: 0, conversation: 0, won: 0, lost: 0, outOfCampaign: 0, unsubscribed: 0 };
+    const sentPerStep = Object.fromEntries(CAMPAIGN_STEPS.map((step) => [step, 0])) as Record<CampaignStep, number>;
+
+    for (const list of lists) {
+      for (const row of list.rows) {
+        if (row.deleted) continue;
+        totals.leads++;
+        if (row.status === 'replied') totals.replied++;
+        if (row.status === 'unsubscribed') totals.unsubscribed++;
+        if (row.outcome === 'conversation') totals.conversation++;
+        if (row.outcome === 'won') totals.won++;
+        if (row.outcome === 'lost') totals.lost++;
+        if (row.outcome === 'out_of_campaign') totals.outOfCampaign++;
+        const history = stepHistory(row);
+        for (const step of CAMPAIGN_STEPS) {
+          const record = history[step];
+          if (record?.status !== 'sent') continue;
+          sentPerStep[step]++;
+          const day = record.sentAt ? localDay(Date.parse(record.sentAt)) - (today - days + 1) : -1;
+          if (day >= 0 && day < days) daily[day][step === 'initial' ? 'initial' : 'followups']++;
+        }
+      }
+    }
+    totals.emailed = sentPerStep.initial;
+    return { totals, steps: CAMPAIGN_STEPS.map((step) => ({ step, sent: sentPerStep[step] })), daily };
+  }
+
+  /**
+   * The Analytics page: the dashboard's numbers in more detail, per sender and
+   * per lead file, what happened to the leads that replied, which email they
+   * replied after, and emails sent per day over the last `days` days (in the
+   * browser's time zone, `tzOffset` as from `Date.getTimezoneOffset()`).
+   */
+  async analytics(days: number, tzOffset: number, now = Date.now()): Promise<LeadAnalytics> {
+    const lists = await this.lists
+      .find(
+        {},
+        {
+          projection: {
+            fileName: 1,
+            assignedSenderId: 1,
+            uploadedAt: 1,
+            'rows.valid': 1,
+            'rows.status': 1,
+            'rows.steps': 1,
+            'rows.lastAttemptAt': 1,
+            'rows.error': 1,
+            'rows.outcome': 1,
+            'rows.deleted': 1,
+          },
+        },
+      )
+      .sort({ uploadedAt: -1 })
+      .toArray();
+
+    const DAY = 24 * 60 * 60 * 1000;
+    const localDay = (ms: number) => Math.floor((ms - tzOffset * 60_000) / DAY);
+    const first = localDay(now) - days + 1;
+    const daily = Array.from({ length: days }, (_, i) => ({
+      date: new Date((first + i) * DAY).toISOString().slice(0, 10),
+      initial: 0,
+      followups: 0,
+    }));
+    const empty = (): AnalyticsCounts => ({
+      leads: 0,
+      emailed: 0,
+      replied: 0,
+      conversation: 0,
+      won: 0,
+      lost: 0,
+      outOfCampaign: 0,
+      unsubscribed: 0,
+      invalid: 0,
+      emailsSent: 0,
+      followupsSent: 0,
+      failed: 0,
+    });
+    const totals = empty();
+    const steps = Object.fromEntries(CAMPAIGN_STEPS.map((step) => [step, { sent: 0, failed: 0 }])) as Record<CampaignStep, { sent: number; failed: number }>;
+    const afterReply = { replied: 0, won: 0, conversation: 0, lost: 0, outOfCampaign: 0, noOutcome: 0, outcomeWithoutReply: 0 };
+    const repliesByLastStep = new Map<CampaignStep | 'none', number>([['none', 0], ...CAMPAIGN_STEPS.map((step) => [step, 0] as const)]);
+    const senders = new Map<string | null, { senderId: string | null; files: number } & AnalyticsCounts>();
+    const byFile: LeadAnalytics['byFile'] = [];
+
+    for (const list of lists) {
+      const senderId = list.assignedSenderId ?? null;
+      const file = { listId: list._id, fileName: list.fileName, senderId, uploadedAt: list.uploadedAt, ...empty() };
+      const sender = senders.get(senderId) ?? { senderId, files: 0, ...empty() };
+      senders.set(senderId, sender);
+      sender.files++;
+      byFile.push(file);
+
+      for (const row of list.rows) {
+        if (row.deleted) continue;
+        const history = stepHistory(row);
+        const replied = row.status === 'replied';
+        let lastStep: CampaignStep | null = null;
+        for (const group of [totals, file, sender]) {
+          group.leads++;
+          if (!row.valid) group.invalid++;
+          if (replied) group.replied++;
+          if (row.status === 'unsubscribed') group.unsubscribed++;
+          if (row.outcome === 'conversation') group.conversation++;
+          if (row.outcome === 'won') group.won++;
+          if (row.outcome === 'lost') group.lost++;
+          if (row.outcome === 'out_of_campaign') group.outOfCampaign++;
+        }
+        for (const step of CAMPAIGN_STEPS) {
+          const record = history[step];
+          if (record?.status === 'failed') {
+            steps[step].failed++;
+            for (const group of [totals, file, sender]) group.failed++;
+          }
+          if (record?.status !== 'sent') continue;
+          lastStep = step;
+          steps[step].sent++;
+          for (const group of [totals, file, sender]) {
+            group.emailsSent++;
+            if (step === 'initial') group.emailed++;
+            else group.followupsSent++;
+          }
+          const day = record.sentAt ? localDay(Date.parse(record.sentAt)) - first : -1;
+          if (day >= 0 && day < days) daily[day][step === 'initial' ? 'initial' : 'followups']++;
+        }
+
+        if (replied) {
+          afterReply.replied++;
+          if (row.outcome === 'won') afterReply.won++;
+          else if (row.outcome === 'conversation') afterReply.conversation++;
+          else if (row.outcome === 'lost') afterReply.lost++;
+          else if (row.outcome === 'out_of_campaign') afterReply.outOfCampaign++;
+          else afterReply.noOutcome++;
+          const key = lastStep ?? 'none';
+          repliesByLastStep.set(key, repliesByLastStep.get(key)! + 1);
+        } else if (row.outcome === 'won' || row.outcome === 'lost' || row.outcome === 'conversation') {
+          afterReply.outcomeWithoutReply++;
+        }
+      }
+    }
+
+    return {
+      totals,
+      steps: CAMPAIGN_STEPS.map((step) => ({ step, ...steps[step] })),
+      afterReply,
+      repliesByLastStep: [...repliesByLastStep].map(([step, count]) => ({ step, replied: count })),
+      bySender: [...senders.values()],
+      byFile,
+      daily,
+    };
   }
 
   /**

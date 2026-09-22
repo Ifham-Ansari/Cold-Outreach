@@ -1405,3 +1405,140 @@ describe('leads page: out from campaign', () => {
     expect(outbox.map((m) => m.to)).toEqual(['j1@out.com']);
   });
 });
+
+describe('dashboard stats', () => {
+  it('counts replies, outcomes, each email of the sequence and emails per day', async () => {
+    const stats = (tzOffset = 0) => get(`/leads/stats?days=30&tzOffset=${tzOffset}`);
+    const before = await stats();
+    expect(before.daily).toHaveLength(30);
+
+    const accountId = (await post('/accounts', { provider: 'custom', fromName: 'Kai', email: 'kai@company.com', password: 'x', host: 'smtp.test', port: 465 })).id;
+    const listId = (await upload('Kai Leads.xlsx', [
+      ['Kai One', 'Austin', 'TX', 'k1@stats.com'],
+      ['Kai Two', 'Austin', 'TX', 'k2@stats.com'],
+      ['Kai Three', 'Austin', 'TX', 'k3@stats.com'],
+      ['Kai Four', 'Austin', 'TX', 'k4@stats.com'],
+    ])).id;
+    await post(`/contacts/${listId}/sender`, { accountId });
+    await sendStep(accountId, 'initial', [1, 2, 3].map((row) => ({ listId, row })));
+    travel(2 * DAY + 60_000);
+    await sendStep(accountId, 'followup_1', [{ listId, row: 1 }, { listId, row: 2 }]);
+    const set = (row: number, what: string, body: object) =>
+      request(app.getHttpServer()).post(`/api/leads/${listId}/${row}/${what}`).set('Authorization', dummy).send(body).expect(201);
+    const dummy = await token();
+    await set(1, 'replied', { replied: true });
+    await set(2, 'outcome', { outcome: 'won' });
+    await set(3, 'outcome', { outcome: 'lost' });
+    // A deleted lead is not counted.
+    await request(app.getHttpServer()).delete(`/api/contacts/${listId}/rows/4`).set('Authorization', dummy).expect(200);
+
+    const after = await stats();
+    const delta = (key: string) => after.totals[key] - before.totals[key];
+    expect(['leads', 'emailed', 'replied', 'won', 'lost', 'conversation'].map((key) => [key, delta(key)])).toEqual([
+      ['leads', 3],
+      ['emailed', 3],
+      ['replied', 1],
+      ['won', 1],
+      ['lost', 1],
+      ['conversation', 0],
+    ]);
+    const sent = (s: { steps: { step: string; sent: number }[] }, step: string) => s.steps.find((x) => x.step === step)!.sent;
+    expect(sent(after, 'initial') - sent(before, 'initial')).toBe(3);
+    expect(sent(after, 'followup_1') - sent(before, 'followup_1')).toBe(2);
+    expect(sent(after, 'followup_2') - sent(before, 'followup_2')).toBe(0);
+
+    // The follow-ups went out today and the initial emails two days ago (a delete doesn't change past sends' days).
+    const today = after.daily.at(-1);
+    const twoDaysAgo = after.daily.at(-3);
+    expect(today.date).toBe(new Date(Date.now()).toISOString().slice(0, 10));
+    expect(today.followups - (before.daily.at(-1).date === today.date ? before.daily.at(-1).followups : 0)).toBe(2);
+    expect(twoDaysAgo.initial).toBeGreaterThanOrEqual(3);
+
+    // Days follow the browser's time zone (UTC+9 here).
+    const tokyo = await stats(-540);
+    expect(tokyo.daily.at(-1).date).toBe(new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10));
+    expect((await get('/leads/stats?days=500', 400)).message).toBeTruthy();
+  });
+});
+
+describe('analytics page', () => {
+  it('breaks the numbers down per file and sender, after reply, and by the email replied to', async () => {
+    const analytics = () => get(`/leads/analytics?days=30&tzOffset=0`);
+    const before = await analytics();
+
+    const accountId = (await post('/accounts', { provider: 'custom', fromName: 'Lia', email: 'lia@company.com', password: 'x', host: 'smtp.test', port: 465 })).id;
+    const listId = (await upload('Lia Leads.xlsx', [
+      ['Lia One', 'Austin', 'TX', 'l1@analytics.com'],
+      ['Lia Two', 'Austin', 'TX', 'l2@analytics.com'],
+      ['Lia Three', 'Austin', 'TX', 'l3@analytics.com'],
+      ['Lia Four', 'Austin', 'TX', 'l4@analytics.com'],
+      ['Lia Five', 'Austin', 'TX', 'l5@analytics.com'],
+      ['Lia Six', 'Austin', 'TX', 'not-an-email'],
+    ])).id;
+    await post(`/contacts/${listId}/sender`, { accountId });
+    rejected.add('l5@analytics.com');
+    await sendStep(accountId, 'initial', [1, 2, 3, 4, 5].map((row) => ({ listId, row })));
+    rejected.delete('l5@analytics.com');
+    travel(2 * DAY + 60_000);
+    await sendStep(accountId, 'followup_1', [1, 2, 3].map((row) => ({ listId, row })));
+
+    const auth = await token();
+    const set = (row: number, what: string, body: object) =>
+      request(app.getHttpServer()).post(`/api/leads/${listId}/${row}/${what}`).set('Authorization', auth).send(body).expect(201);
+    for (const row of [1, 3, 4]) await set(row, 'replied', { replied: true });
+    await set(1, 'outcome', { outcome: 'won' });
+    await set(2, 'outcome', { outcome: 'conversation' }); // also marks it replied
+    await set(3, 'outcome', { outcome: 'lost' });
+    await set(5, 'outcome', { outcome: 'lost' }); // never replied
+
+    const after = await analytics();
+    const expected = {
+      leads: 6,
+      emailed: 4,
+      replied: 4,
+      conversation: 1,
+      won: 1,
+      lost: 2,
+      outOfCampaign: 0,
+      unsubscribed: 0,
+      invalid: 1,
+      emailsSent: 7,
+      followupsSent: 3,
+      failed: 1,
+    };
+    expect(after.byFile.find((f: { listId: string }) => f.listId === listId)).toEqual({
+      listId,
+      fileName: 'Lia Leads.xlsx',
+      senderId: accountId,
+      uploadedAt: expect.any(String),
+      ...expected,
+    });
+    expect(after.bySender.find((s: { senderId: string }) => s.senderId === accountId)).toEqual({ senderId: accountId, files: 1, ...expected });
+
+    const delta = (key: string) => after.afterReply[key] - before.afterReply[key];
+    expect(['replied', 'won', 'conversation', 'lost', 'outOfCampaign', 'noOutcome', 'outcomeWithoutReply'].map((key) => [key, delta(key)])).toEqual([
+      ['replied', 4],
+      ['won', 1],
+      ['conversation', 1],
+      ['lost', 1],
+      ['outOfCampaign', 0],
+      ['noOutcome', 1],
+      ['outcomeWithoutReply', 1],
+    ]);
+    // Every reply is counted once, under the last email the lead had been sent.
+    const replies = (a: { repliesByLastStep: { step: string; replied: number }[] }, step: string) => a.repliesByLastStep.find((r) => r.step === step)!.replied;
+    expect(replies(after, 'followup_1') - replies(before, 'followup_1')).toBe(3);
+    expect(replies(after, 'initial') - replies(before, 'initial')).toBe(1);
+    expect(after.repliesByLastStep.reduce((sum: number, r: { replied: number }) => sum + r.replied, 0)).toBe(after.afterReply.replied);
+    const step = (a: { steps: { step: string; sent: number; failed: number }[] }, name: string) => a.steps.find((s) => s.step === name)!;
+    expect(step(after, 'initial').sent - step(before, 'initial').sent).toBe(4);
+    expect(step(after, 'initial').failed - step(before, 'initial').failed).toBe(1);
+    expect(after.daily).toHaveLength(30);
+
+    // The dashboard's numbers agree with the analytics totals.
+    const stats = await get('/leads/stats?days=30&tzOffset=0');
+    for (const key of ['leads', 'emailed', 'replied', 'conversation', 'won', 'lost', 'outOfCampaign', 'unsubscribed']) {
+      expect([key, stats.totals[key]]).toEqual([key, after.totals[key]]);
+    }
+  });
+});

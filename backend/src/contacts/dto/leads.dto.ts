@@ -43,6 +43,24 @@ export class LeadsQueryDto {
   listId?: string;
 }
 
+/** The dashboard's time window and the browser's time zone. */
+export class LeadStatsQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(7)
+  @Max(90)
+  days = 30;
+
+  /** Minutes, as from `Date.getTimezoneOffset()` in the browser. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(-840)
+  @Max(840)
+  tzOffset = 0;
+}
+
 export class LeadRepliedDto {
   @IsBoolean({ message: 'Replied must be true or false.' })
   replied: boolean;

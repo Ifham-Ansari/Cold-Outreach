@@ -107,6 +107,68 @@ export interface LeadsPage {
   rows: LeadListRow[];
 }
 
+/** The dashboard's numbers, across every lead of every file. */
+export interface LeadStats {
+  totals: {
+    leads: number;
+    /** Leads that were sent the initial email. */
+    emailed: number;
+    replied: number;
+    conversation: number;
+    won: number;
+    lost: number;
+    outOfCampaign: number;
+    unsubscribed: number;
+  };
+  /** Leads that were sent each email of the sequence. */
+  steps: { step: CampaignStep; sent: number }[];
+  /** Emails sent per day, oldest first, in this browser's time zone. `date` is YYYY-MM-DD. */
+  daily: { date: string; initial: number; followups: number }[];
+}
+
+/** Counts for a group of leads on the Analytics page. */
+export interface AnalyticsCounts {
+  leads: number;
+  /** Leads that were sent the initial email. */
+  emailed: number;
+  replied: number;
+  conversation: number;
+  won: number;
+  lost: number;
+  outOfCampaign: number;
+  unsubscribed: number;
+  /** Leads without a valid email address. */
+  invalid: number;
+  /** Emails sent, the initial one and follow-ups. */
+  emailsSent: number;
+  followupsSent: number;
+  /** Emails whose last attempt failed and that haven't been sent since. */
+  failed: number;
+}
+
+/** Everything the Analytics page shows, across every lead of every file. */
+export interface LeadAnalytics {
+  totals: AnalyticsCounts;
+  steps: { step: CampaignStep; sent: number; failed: number }[];
+  /** The leads marked replied, split by their outcome; the buckets add up to `replied`. */
+  afterReply: {
+    replied: number;
+    won: number;
+    conversation: number;
+    lost: number;
+    outOfCampaign: number;
+    noOutcome: number;
+    /** Leads with an outcome that aren't marked replied, so aren't counted in the split. */
+    outcomeWithoutReply: number;
+  };
+  /** Replied leads by the last email they had been sent; `none` for leads marked replied before any email. */
+  repliesByLastStep: { step: CampaignStep | "none"; replied: number }[];
+  bySender: ({ senderId: string | null; files: number } & AnalyticsCounts)[];
+  byFile: ({ listId: string; fileName: string; senderId: string | null; uploadedAt: string } & AnalyticsCounts)[];
+  /** Emails sent per day, oldest first, in this browser's time zone. `date` is YYYY-MM-DD. */
+  daily: { date: string; initial: number; followups: number }[];
+}
+
 export interface LeadsFilter {
   search?: string;
   /** An outcome, or `none` for leads without one. */
@@ -617,6 +679,10 @@ export const api = {
     removeRow: (id: string, row: number) => request<ListSummary>(`/contacts/${id}/rows/${row}`, { method: "DELETE" }),
   },
   leads: {
+    /** The Analytics page's numbers, with days in this browser's time zone. */
+    analytics: (days = 90) => request<LeadAnalytics>(`/leads/analytics?days=${days}&tzOffset=${new Date().getTimezoneOffset()}`),
+    /** The dashboard's numbers, with days in this browser's time zone. */
+    stats: (days = 30) => request<LeadStats>(`/leads/stats?days=${days}&tzOffset=${new Date().getTimezoneOffset()}`),
     /** Every lead of every file, newest file first. */
     list: (page: number, pageSize: number, filter: LeadsFilter = {}) => {
       const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });

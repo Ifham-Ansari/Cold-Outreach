@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, BookUser, FileUp, History, Layers, LayoutDashboard, Mail, Send, Users } from "lucide-react";
+import { Bell, BookUser, ChartPie, FileUp, History, Layers, LayoutDashboard, Mail, Send, Users } from "lucide-react";
 import { api, errorText, signOut, type Account, type CampaignStep, type EmailKey, type ListSummary } from "@/lib/api";
 import { useAutosave } from "@/lib/autosave";
 import { driveCampaign, setCampaignRunnerActive } from "@/lib/campaign-runner";
 import { browserDraftsMigrated, campaignsInput, draftFromTemplate, type Draft } from "@/lib/draft";
 import { EMPTY_RANGE, parseRange } from "@/lib/range";
 import { AccountPage, type AccountTab } from "./account-page";
+import { AnalyticsPage } from "./analytics-page";
 import { BulkSendPage } from "./bulk-send";
 import { CampaignsView } from "./campaigns-view";
 import { ContactsPanel } from "./contacts-panel";
@@ -18,8 +19,8 @@ import { NotificationsPanel } from "./notifications-panel";
 import { OutreachEmails } from "./outreach-emails";
 import { Alert, Button, NotificationsProvider, Spinner } from "./ui";
 
-type View = "dashboard" | "import" | "leads" | "campaigns" | "bulk" | "outreach" | "notifications" | "history" | "senders";
-const VIEWS: View[] = ["dashboard", "import", "leads", "campaigns", "bulk", "outreach", "notifications", "history", "senders"];
+type View = "dashboard" | "analytics" | "import" | "leads" | "campaigns" | "bulk" | "outreach" | "notifications" | "history" | "senders";
+const VIEWS: View[] = ["dashboard", "analytics", "import", "leads", "campaigns", "bulk", "outreach", "notifications", "history", "senders"];
 const MOBILE_LABELS: Partial<Record<View, string>> = { import: "Import Leads", bulk: "Bulk Send", outreach: "Outreach", senders: "Senders" };
 
 /** The open page, kept in the URL hash so refreshing or going back keeps it. */
@@ -130,6 +131,7 @@ export default function Dashboard() {
           <Brand />
           <nav className="mt-8 space-y-1" aria-label="Primary navigation">
             <NavItem active={navActive("dashboard")} onClick={() => go("dashboard")} icon={<LayoutDashboard />}>Dashboard</NavItem>
+            <NavItem active={navActive("analytics")} onClick={() => go("analytics")} icon={<ChartPie />}>Analytics</NavItem>
             <NavItem active={navActive("import")} onClick={() => go("import")} icon={<FileUp />}>Import Leads</NavItem>
             <NavItem active={navActive("leads")} onClick={() => go("leads")} icon={<BookUser />}>Leads</NavItem>
             <NavItem active={navActive("campaigns")} onClick={() => go("campaigns")} icon={<Send />}>Campaigns</NavItem>
@@ -147,6 +149,7 @@ export default function Dashboard() {
               {VIEWS.map((item) => <button key={item} type="button" onClick={() => go(item)} className={`shrink-0 px-3 py-2 text-sm font-medium capitalize ${navActive(item) ? "border-b-2 border-indigo-600 text-indigo-700" : "text-zinc-600"}`}>{MOBILE_LABELS[item] ?? item}</button>)}
             </div>
             {view === "dashboard" && <CrmOverview onNavigate={(next) => go(next)} />}
+            {view === "analytics" && <AnalyticsPage onNavigate={(next) => go(next)} />}
             {view === "senders" && <SenderPanel selected={account} onSelect={setAccount} onOpen={(selected) => openAccount(selected.id)} />}
             {view === "leads" && <LeadsPage onImport={() => go("import")} />}
             {view === "import" && <ContactsPanel list={list} onListChange={setList} rangeInput={rangeInput} onRangeChange={setRangeInput} refreshKey={rowsVersion} onSelectSender={setAccount} onStartCampaign={() => go("campaigns")} onOpenAccount={(id) => openAccount(id)} />}
