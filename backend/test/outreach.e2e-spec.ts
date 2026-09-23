@@ -2,16 +2,20 @@ import { type INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import ExcelJS from 'exceljs';
 import { MongoClient } from 'mongodb';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
+import { CampaignRunner } from '../src/campaigns/campaign-runner.js';
+import { CampaignsService } from '../src/campaigns/campaigns.service.js';
 import { closeDatabase } from '../src/common/database.js';
 import { MailerService, type SmtpCredentials } from '../src/common/mailer.service.js';
 
 /*
  * The whole outreach flow over HTTP, against a throwaway MongoDB and a fake
  * mail server. The clock is faked: `travel()` moves it forward, and the pause
- * between emails passes instantly by moving the clock too.
+ * between emails passes instantly by moving the clock too. The runner that
+ * sends campaigns on its own is switched off: each test calls `run()` itself,
+ * to control exactly when emails go out (runner.e2e-spec.ts covers the runner).
  */
 
 vi.mock('node:timers/promises', async (importOriginal) => {
@@ -64,13 +68,15 @@ const fakeMailer = {
   },
 };
 
-let mongo: MongoMemoryServer;
+let mongo: MongoMemoryReplSet;
 let app: INestApplication;
 
 async function startApp() {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(MailerService)
     .useValue(fakeMailer)
+    .overrideProvider(CampaignRunner)
+    .useValue({})
     .compile();
   app = moduleRef.createNestApplication();
   app.setGlobalPrefix('api');
@@ -114,12 +120,17 @@ function travel(ms: number) {
   vi.setSystemTime(Date.now() + ms);
 }
 
-/** Calls run like the dashboard does, until the campaign finishes. */
+/** One run of a campaign, as the runner does it. */
+function run(campaignId: string) {
+  return app.get(CampaignsService).run(campaignId);
+}
+
+/** Runs the campaign like the runner does, until it finishes. */
 async function runToEnd(campaignId: string) {
   for (let i = 0; i < 20; i++) {
-    const { campaign, retryAfterMs } = await post(`/campaigns/${campaignId}/run`, {}, 201);
+    const { campaign, retryAfterMs } = await run(campaignId);
     if (campaign.status !== 'running') return campaign;
-    travel(retryAfterMs);
+    travel(retryAfterMs ?? 0);
   }
   throw new Error('Campaign did not finish');
 }
@@ -148,7 +159,8 @@ async function fileRows(accountId: string, listId: string) {
 
 beforeAll(async () => {
   vi.setSystemTime(START);
-  mongo = await MongoMemoryServer.create();
+  // A replica set, as on Atlas: lead files are kept in memory through the change stream.
+  mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   Object.assign(process.env, {
     MONGODB_URI: mongo.getUri(),
     MONGODB_DB: 'outreach-e2e',
@@ -418,6 +430,8 @@ describe('email-specific outreach with manual follow-ups', () => {
       );
     await db.db('outreach-e2e').collection('campaigns').updateOne({ _id: started.id as never }, { $set: { inFlight: 0 } });
     await db.close();
+    // A write from outside the app reaches it through the change stream.
+    await vi.waitFor(async () => expect((await fileRows(accountA, miami))[4].steps.followup_1?.status).toBe('sending'));
 
     const campaign = await runToEnd(started.id);
     expect(campaign).toMatchObject({ sent: 0, failed: 1 });
@@ -725,9 +739,10 @@ describe('bulk send control center', () => {
     expect(scheduled).toMatchObject({ status: 'scheduled', startAt, toSend: 3 });
     expect((await sender(sarah)).status).toBe('scheduled');
 
-    const early = await post(`/campaigns/${scheduled.id}/run`, {}, 201);
+    const early = await run(scheduled.id);
     expect(early.campaign.status).toBe('scheduled');
-    expect(early.retryAfterMs).toBeLessThanOrEqual(60_000);
+    // The runner sets one timer for the start time.
+    expect(early.retryAfterMs).toBeGreaterThan(2 * HOUR - 60_000);
     expect(outbox).toEqual([]);
 
     await saveEmails(sarah, 'Sarah v2');
@@ -743,12 +758,12 @@ describe('bulk send control center', () => {
     const started = await post(`/bulk-send/${john}/start`, target(johnMore, 'initial', 1, 2));
     // Pause is clicked while the run is sending, right after the first email goes out.
     afterSend.set('jm1@leads.com', () => post(`/campaigns/${started.id}/pause`));
-    const first = await post(`/campaigns/${started.id}/run`, {}, 201);
+    const first = await run(started.id);
     afterSend.clear();
     expect(first.campaign).toMatchObject({ status: 'paused', sent: 1 });
 
     travel(20 * 60_000);
-    expect((await post(`/campaigns/${started.id}/run`, {}, 201)).campaign).toMatchObject({ status: 'paused', sent: 1 });
+    expect((await run(started.id)).campaign).toMatchObject({ status: 'paused', sent: 1 });
     expect(outbox.map((m) => m.to)).toEqual(['jm1@leads.com']);
     const paused = await sender(john);
     expect(paused.status).toBe('paused');
@@ -771,7 +786,8 @@ describe('bulk send control center', () => {
     const bulk = await post(`/bulk-send/${sarah}/start`, target(more, 'initial', 2, 2));
     expect(bulk.status).toBe('scheduled');
     expect(await sender(sarah)).toMatchObject({ status: 'waiting', busyWith: 'Sarah More' });
-    expect((await post(`/campaigns/${bulk.id}/run`, {}, 201)).campaign.status).toBe('scheduled');
+    // It waits for Sarah's campaign to end rather than checking again and again.
+    expect(await run(bulk.id)).toMatchObject({ campaign: { status: 'scheduled' }, retryAfterMs: null });
 
     expect(await runToEnd(other.id)).toMatchObject({ status: 'completed', sent: 1 });
     expect(await runToEnd(bulk.id)).toMatchObject({ status: 'completed', sent: 1 });
@@ -785,7 +801,7 @@ describe('bulk send control center', () => {
     expect(await post(`/campaigns/${scheduled.id}/cancel`)).toMatchObject({ status: 'cancelled' });
     expect((await sender(john)).status).toBe('ready');
     travel(3 * DAY + HOUR);
-    expect((await post(`/campaigns/${scheduled.id}/run`, {}, 201)).campaign.status).toBe('cancelled');
+    expect((await run(scheduled.id)).campaign.status).toBe('cancelled');
   });
 
   it('keeps settings, statuses and Last Sent Rows after a restart', async () => {
@@ -1038,7 +1054,7 @@ describe('import leads: search, status filter and deleting', () => {
     outbox.length = 0;
     // A long pause between emails, so the first run stops after row 4.
     const started = await post('/campaigns', { accountId, listId, fromRow: 4, toRow: 6, skipAlreadySent: true, ...content('range'), delaySeconds: 600 });
-    expect((await post(`/campaigns/${started.id}/run`, {}, 201)).campaign).toMatchObject({ status: 'running', sent: 1 });
+    expect((await run(started.id)).campaign).toMatchObject({ status: 'running', sent: 1 });
 
     // Deleting the file is refused while a campaign is sending to it.
     const refused = await request(app.getHttpServer()).delete(`/api/contacts/${listId}`).set('Authorization', await token());
@@ -1321,7 +1337,8 @@ describe('leads page: every lead, with Replied and Outcome columns', () => {
     await db.connect();
     await db.db('outreach-e2e').collection('lists').updateOne({ _id: hanaFile as never }, { $set: { 'rows.2.outcome': 'replied', 'rows.2.status': 'replied' } });
     await db.close();
-    expect(await lead(hanaFile, 3)).toMatchObject({ replied: true, outcome: null });
+    // A write from outside the app reaches it through the change stream.
+    await vi.waitFor(async () => expect(await lead(hanaFile, 3)).toMatchObject({ replied: true, outcome: null }));
 
     expect((await setOutcome(hanaFile, 1, 'replied', 400)).message).toEqual(['Outcome must be one of: conversation, won, lost, out_of_campaign.']);
     expect((await call(hanaFile, 1, 'replied', { replied: 'yes' }, 400)).message).toEqual(['Replied must be true or false.']);

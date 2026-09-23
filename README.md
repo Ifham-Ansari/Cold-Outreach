@@ -28,7 +28,7 @@ To start only one app, use `pnpm dev:backend` or `pnpm dev:frontend`. `pnpm buil
    - Credentials are checked against the mail server before they are saved. Passwords are stored encrypted (with `ENCRYPTION_KEY`) in MongoDB.
 2. **Contacts.** Upload an `.xlsx` file whose header row has **Business Name**, **Location** and **Email**. Similar names such as Company, City, Address and E-mail are also recognized. Right after the upload you choose which sender the whole file is assigned to (you can change it later). Rows show 100 per page. Choose rows by typing *From*/*To*, by clicking a start row and then an end row, or with *Next 100 rows*.
 3. **Email.** Write the subject and body. You can use `{{business_name}}`, `{{location}}`, `{{email}}` and any other column, such as `{{phone}}`. A fallback like `{{business_name|there}}` is used when a cell is empty. Choose **Document** or **Video**, upload the file once, and reuse it for every batch. Use **Send test** to check the email before a real send.
-4. **Review & send.** Emails go out one at a time with a pause between them (varied ±20%). You can watch progress live and cancel at any time. Keep the dashboard open while it sends (any page of it): it starts each ~3-minute sending run, so no request hits Vercel's 5-minute limit. If you close it, sending pauses and resumes when you open the dashboard again.
+4. **Review & send.** Emails go out one at a time with a pause between them (varied ±20%). You can watch progress live and cancel at any time. The backend sends by itself, so you can close the dashboard; progress is pushed to every open dashboard over a WebSocket (Socket.IO). Each sender sends on its own, so several senders send at the same time. If the backend restarts, sending carries on where it left off.
 
 ### Outreach emails and follow-ups
 
@@ -67,7 +67,7 @@ The page shows how many leads in the range will get the email and why the others
 - **Pause** stops before the next email, and **Resume** carries on from the next row. **Stop** ends the send, and **Unschedule** cancels a scheduled one.
 - A bulk send is a normal campaign underneath. Leads get the same step records, timestamps and follow-up timers as sends from a sender's page, and it shows up in **History**.
 - If the sender is already sending another campaign when a bulk send is due, it shows **Waiting** and starts when that campaign finishes.
-- Sending needs the app open in a browser tab, like every other send. A scheduled send starts at its time if a tab is open, or as soon as one is opened.
+- Sending doesn't need the app open. A scheduled send starts at its time by itself.
 
 ### Built-in safety
 
@@ -98,4 +98,4 @@ The e2e test downloads a MongoDB binary (about 800 MB) the first time it runs. I
 
 The dashboard and every API endpoint require a login. Set `AUTH_PASSWORD`, `AUTH_SECRET`, and `ENCRYPTION_KEY` in `backend/.env` before starting the app. The login username is `ifham ansari`.
 
-[VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) has the step-by-step guide for deploying both apps to Vercel's free plan, and how many emails you can send per batch. `GET /api/health` reports missing environment variables and whether the database is reachable.
+The backend must run as an always-on Node server (for example Railway, Render, Fly.io or a VPS: `pnpm --filter backend build`, then `node dist/main` in `backend/`), because it sends campaigns in the background and keeps WebSocket connections open. Vercel Functions can do neither. The frontend can stay on Vercel; point `NEXT_PUBLIC_API_URL` at the backend. [VERCEL_DEPLOYMENT.md](VERCEL_DEPLOYMENT.md) covers MongoDB Atlas, the Blob store and the frontend project. `GET /api/health` reports missing environment variables and whether the database is reachable.

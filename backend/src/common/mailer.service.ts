@@ -14,8 +14,13 @@ export interface SmtpCredentials extends SmtpServer {
 
 @Injectable()
 export class MailerService {
-  createTransport(credentials: SmtpCredentials): Transporter {
-    return nodemailer.createTransport({
+  /**
+   * With `pool`, one connection is opened and logged in to once, then reused for
+   * every email sent through the transporter until it is closed. Without it,
+   * each email connects and logs in again.
+   */
+  createTransport(credentials: SmtpCredentials, { pool = false }: { pool?: boolean } = {}): Transporter {
+    const options = {
       host: credentials.host,
       port: credentials.port,
       secure: credentials.secure,
@@ -24,7 +29,8 @@ export class MailerService {
       greetingTimeout: 20_000,
       // A 10–15 MB video attachment can take a while to upload on a slow line.
       socketTimeout: 5 * 60_000,
-    });
+    };
+    return pool ? nodemailer.createTransport({ ...options, pool: true, maxConnections: 1 }) : nodemailer.createTransport(options);
   }
 
   async verify(credentials: SmtpCredentials): Promise<void> {

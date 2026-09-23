@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
 import type { Filter, UpdateFilter } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import {
@@ -12,6 +12,7 @@ import {
   type StepRecord,
   wasEmailed,
 } from '../campaigns/sequence.js';
+import { CollectionMirror } from '../common/collection-mirror.js';
 import { collection, type Doc, withoutMongoId } from '../common/database.js';
 import { parseContactsWorkbook, type ParsedSheet } from './xlsx-parser.js';
 
@@ -191,10 +192,35 @@ export interface PlannedRow {
   reason: string | null;
 }
 
+const byUploadedAt = (a: ContactList, b: ContactList) => a.uploadedAt.localeCompare(b.uploadedAt);
+
+/**
+ * Lead files are read from memory (see CollectionMirror): loading them from the
+ * database for every page took seconds. Every write goes to the database through
+ * `this.mirror.write()`, so the next read sees it.
+ */
 @Injectable()
-export class ContactsService {
+export class ContactsService implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger('Leads');
+  private readonly mirror = new CollectionMirror<ContactList>('lists', 'lead files');
+
   private get lists() {
     return collection<ContactList>('lists');
+  }
+
+  onApplicationBootstrap() {
+    this.mirror.warm();
+  }
+
+  async onApplicationShutdown() {
+    await this.mirror.close();
+  }
+
+  /** A file as kept in memory. Shared: never modify it (use `get()` for a copy you can change). */
+  private async stored(id: string, notFound = 'Contact list not found'): Promise<Doc<ContactList>> {
+    const list = await this.mirror.get(id);
+    if (!list) throw new NotFoundException(notFound);
+    return list;
   }
 
   async importWorkbook(fileName: string, buffer: Buffer): Promise<ListSummary> {
@@ -220,64 +246,38 @@ export class ContactsService {
         error: null,
       })),
     };
-    await this.lists.insertOne(list);
+    await this.mirror.write(id, (session) => this.lists.insertOne(list, { session }));
+    this.logger.log(`Imported ${fileName}: ${list.rows.length} rows, ${list.rows.filter((row) => row.valid).length} with a valid email`);
     return summarize(list);
   }
 
   async summaries(): Promise<ListSummary[]> {
-    // Summaries only need each row's validity and send status, not the contact details.
-    const lists = await this.lists
-      .find(
-        {},
-        {
-          projection: {
-            'rows.valid': 1,
-            'rows.status': 1,
-            'rows.deleted': 1,
-            'rows.steps.initial.status': 1,
-            id: 1,
-            fileName: 1,
-            sheetName: 1,
-            uploadedAt: 1,
-            headers: 1,
-            assignedSenderId: 1,
-            assignedAt: 1,
-          },
-        },
-      )
-      .sort({ uploadedAt: -1 })
-      .toArray();
-    return lists.map(summarize);
+    const lists = await this.mirror.all();
+    return lists.toSorted((a, b) => byUploadedAt(b, a)).map(summarize);
   }
 
+  /** A copy of the file, safe to change. */
   async get(id: string): Promise<ContactList> {
-    const list = await this.lists.findOne({ _id: id });
-    if (!list) throw new NotFoundException('Contact list not found');
-    return withoutMongoId(list);
+    return withoutMongoId(structuredClone(await this.stored(id)));
   }
 
   /** Addresses the file's sender has already emailed from its other files, so the same lead isn't emailed twice. */
   async emailedElsewhere(list: ContactList): Promise<Set<string>> {
     if (!list.assignedSenderId) return new Set();
-    const others = await this.lists
-      .find(
-        { assignedSenderId: list.assignedSenderId, _id: { $ne: list.id } },
-        { projection: { 'rows.email': 1, 'rows.status': 1, 'rows.steps.initial.status': 1 } },
-      )
-      .toArray();
+    const others = (await this.mirror.all()).filter((other) => other.assignedSenderId === list.assignedSenderId && other._id !== list.id);
     return new Set(others.flatMap((other) => other.rows.filter(wasEmailed).map((row) => row.email)));
   }
 
-  /** Every file assigned to the sender, oldest upload first. */
+  /** Every file assigned to the sender, oldest upload first. Shared with other callers: read them, never modify them. */
   async listsForAccount(accountId: string): Promise<ContactList[]> {
-    const lists = await this.lists.find({ assignedSenderId: accountId }).sort({ uploadedAt: 1 }).toArray();
-    return lists.map(withoutMongoId);
+    const lists = await this.mirror.all();
+    return lists.filter((list) => list.assignedSenderId === accountId).sort(byUploadedAt).map(withoutMongoId);
   }
 
-  /** Every file that has a sender, oldest upload first. */
+  /** Every file that has a sender, oldest upload first. Shared with other callers: read them, never modify them. */
   async assignedLists(): Promise<ContactList[]> {
-    const lists = await this.lists.find({ assignedSenderId: { $type: 'string' } }).sort({ uploadedAt: 1 }).toArray();
-    return lists.map(withoutMongoId);
+    const lists = await this.mirror.all();
+    return lists.filter((list) => typeof list.assignedSenderId === 'string').sort(byUploadedAt).map(withoutMongoId);
   }
 
   /**
@@ -286,7 +286,7 @@ export class ContactsService {
    * matching the search are at each stage. Deleted rows are never listed.
    */
   async page(id: string, page: number, pageSize: number, { search = '', stage }: { search?: string; stage?: LeadStage } = {}) {
-    const list = await this.get(id);
+    const list = withoutMongoId(await this.stored(id));
     const needle = search.trim().toLowerCase();
     const found = list.rows.filter(
       (row) => !row.deleted && (!needle || [row.businessName, row.email, row.extraData?.name].some((value) => value?.toLowerCase().includes(needle))),
@@ -310,7 +310,7 @@ export class ContactsService {
   }
 
   async rangeStats(id: string, fromRow: number, toRow: number, skipAlreadySent: boolean) {
-    const list = await this.get(id);
+    const list = withoutMongoId(await this.stored(id));
     const plan = planRange(list, fromRow, toRow, skipAlreadySent, skipAlreadySent ? await this.emailedElsewhere(list) : undefined);
     const count = (reason: string) => plan.filter((p) => p.reason === reason).length;
     return {
@@ -327,23 +327,27 @@ export class ContactsService {
 
   /** Assigns the whole file to one sender. Campaign progress is kept per lead, so it survives reassignment. */
   async assignSender(id: string, assignedSenderId: string | null): Promise<ListSummary> {
-    const current = await this.lists.findOne({ _id: id }, { projection: { assignedSenderId: 1 } });
-    if (!current) throw new NotFoundException('Lead file not found');
+    const current = await this.stored(id, 'Lead file not found');
     const assignedAt = assignedSenderId ? new Date().toISOString() : null;
-    const list = await this.lists.findOneAndUpdate(
-      { _id: id },
-      (current.assignedSenderId ?? null) === assignedSenderId
-        ? { $set: { assignedSenderId } }
-        : { $set: { assignedSenderId, assignedAt } },
-      { returnDocument: 'after' },
+    const { matchedCount } = await this.mirror.write(
+      id,
+      (session) =>
+        this.lists.updateOne(
+          { _id: id },
+          (current.assignedSenderId ?? null) === assignedSenderId ? { $set: { assignedSenderId } } : { $set: { assignedSenderId, assignedAt } },
+          { session },
+        ),
+      ({ modifiedCount }) => modifiedCount > 0,
     );
-    if (!list) throw new NotFoundException('Lead file not found');
+    if (!matchedCount) throw new NotFoundException('Lead file not found');
+    const list = await this.stored(id, 'Lead file not found');
+    this.logger.log(`${list.fileName}: ${assignedSenderId ? `assigned to sender ${assignedSenderId}` : 'unassigned'}`);
     return summarize(list);
   }
 
   /** Marks a lead as replied or unsubscribed so it gets no more emails; `pending` undoes that. The send history is kept. */
   async setRowStatus(id: string, row: number, status: Extract<RowStatus, 'replied' | 'unsubscribed' | 'pending'>) {
-    const contact = (await this.get(id)).rows[row - 1];
+    const contact = (await this.stored(id)).rows[row - 1];
     if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
     // Saved explicitly so rows emailed before per-step tracking keep their history once `status` changes.
     const steps = stepHistory(contact);
@@ -359,31 +363,7 @@ export class ContactsService {
    * many leads matching everything but the outcome filter have each outcome.
    */
   async allLeads(page: number, pageSize: number, filter: LeadsFilter = {}) {
-    const lists = await this.lists
-      .find(
-        {},
-        {
-          projection: {
-            fileName: 1,
-            assignedSenderId: 1,
-            uploadedAt: 1,
-            'rows.row': 1,
-            'rows.businessName': 1,
-            'rows.location': 1,
-            'rows.email': 1,
-            'rows.valid': 1,
-            'rows.status': 1,
-            'rows.steps': 1,
-            'rows.lastAttemptAt': 1,
-            'rows.error': 1,
-            'rows.outcome': 1,
-            'rows.deleted': 1,
-            'rows.extraData.name': 1,
-          },
-        },
-      )
-      .sort({ uploadedAt: -1 })
-      .toArray();
+    const lists = (await this.mirror.all()).toSorted((a, b) => byUploadedAt(b, a));
 
     const needle = filter.search?.trim().toLowerCase() ?? '';
     const found: LeadListRow[] = [];
@@ -439,21 +419,7 @@ export class ContactsService {
    * `Date.getTimezoneOffset()`, in minutes).
    */
   async stats(days: number, tzOffset: number, now = Date.now()): Promise<LeadStats> {
-    const lists = await this.lists
-      .find(
-        {},
-        {
-          projection: {
-            'rows.status': 1,
-            'rows.steps': 1,
-            'rows.lastAttemptAt': 1,
-            'rows.error': 1,
-            'rows.outcome': 1,
-            'rows.deleted': 1,
-          },
-        },
-      )
-      .toArray();
+    const lists = await this.mirror.all();
 
     const DAY = 24 * 60 * 60 * 1000;
     const localDay = (ms: number) => Math.floor((ms - tzOffset * 60_000) / DAY);
@@ -497,26 +463,7 @@ export class ContactsService {
    * browser's time zone, `tzOffset` as from `Date.getTimezoneOffset()`).
    */
   async analytics(days: number, tzOffset: number, now = Date.now()): Promise<LeadAnalytics> {
-    const lists = await this.lists
-      .find(
-        {},
-        {
-          projection: {
-            fileName: 1,
-            assignedSenderId: 1,
-            uploadedAt: 1,
-            'rows.valid': 1,
-            'rows.status': 1,
-            'rows.steps': 1,
-            'rows.lastAttemptAt': 1,
-            'rows.error': 1,
-            'rows.outcome': 1,
-            'rows.deleted': 1,
-          },
-        },
-      )
-      .sort({ uploadedAt: -1 })
-      .toArray();
+    const lists = (await this.mirror.all()).toSorted((a, b) => byUploadedAt(b, a));
 
     const DAY = 24 * 60 * 60 * 1000;
     const localDay = (ms: number) => Math.floor((ms - tzOffset * 60_000) / DAY);
@@ -620,7 +567,7 @@ export class ContactsService {
    * puts it back as it was. An unsubscribed lead stays unsubscribed.
    */
   async setReplied(listId: string, row: number, replied: boolean) {
-    const contact = (await this.get(listId)).rows[row - 1];
+    const contact = (await this.stored(listId)).rows[row - 1];
     if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
     // Saved explicitly so rows emailed before per-step tracking keep their history once `status` changes.
     const steps = stepHistory(contact);
@@ -639,7 +586,7 @@ export class ContactsService {
    * the outcome leaves that as it is).
    */
   async setOutcome(listId: string, row: number, outcome: LeadOutcome | null) {
-    const contact = (await this.get(listId)).rows[row - 1];
+    const contact = (await this.stored(listId)).rows[row - 1];
     if (!contact || contact.deleted) throw new NotFoundException('Lead not found');
     const steps = stepHistory(contact);
     const status: RowStatus = outcome === 'conversation' && contact.status !== 'unsubscribed' ? 'replied' : contact.status;
@@ -654,7 +601,7 @@ export class ContactsService {
    * and campaigns in progress refer to.
    */
   async deleteRow(listId: string, row: number): Promise<ListSummary> {
-    const contact = (await this.get(listId)).rows[row - 1];
+    const contact = (await this.stored(listId)).rows[row - 1];
     if (!contact || contact.deleted) throw new NotFoundException('That row was not found. It may already be deleted.');
     const emptied: ContactRow = {
       row,
@@ -671,11 +618,17 @@ export class ContactsService {
       error: null,
       deleted: true,
     };
-    await this.lists.updateOne(
-      { _id: listId, [`rows.${row - 1}.row`]: row } as Filter<Doc<ContactList>>,
-      { $set: { [`rows.${row - 1}`]: emptied } } as UpdateFilter<Doc<ContactList>>,
+    await this.mirror.write(
+      listId,
+      (session) =>
+        this.lists.updateOne(
+          { _id: listId, [`rows.${row - 1}.row`]: row } as Filter<Doc<ContactList>>,
+          { $set: { [`rows.${row - 1}`]: emptied } } as UpdateFilter<Doc<ContactList>>,
+          { session },
+        ),
+      ({ modifiedCount }) => modifiedCount > 0,
     );
-    return summarize(await this.get(listId));
+    return summarize(await this.stored(listId));
   }
 
   /** Updates one row in place, so concurrent campaigns on the same list never overwrite each other. */
@@ -710,7 +663,8 @@ export class ContactsService {
             ['sent', 'followup_1', 'followup_2', 'followup_3', 'followup_4', 'followup_5', 'completed', 'replied', 'unsubscribed'];
     const staleBefore = new Date(now.getTime() - SENDING_STALE_MS).toISOString();
     const record: StepRecord = { status: 'sending', campaignId, attemptedAt: now.toISOString(), sentAt: null, error: null };
-    const before = await this.lists.findOneAndUpdate(
+    const before = await this.mirror.write(listId, (session) =>
+      this.lists.findOneAndUpdate(
       {
         _id: listId,
         [`${path}.row`]: row,
@@ -725,7 +679,9 @@ export class ContactsService {
         ],
       } as Filter<Doc<ContactList>>,
       { $set: { [stepPath]: record } } as UpdateFilter<Doc<ContactList>>,
-      { returnDocument: 'before', projection: { rows: { $slice: [row - 1, 1] } } },
+      { returnDocument: 'before', projection: { rows: { $slice: [row - 1, 1] } }, session },
+      ),
+      (claimed) => claimed !== null,
     );
     if (!before) return null;
     const previousRow = before.rows[0];
@@ -759,8 +715,13 @@ export class ContactsService {
     if (active) {
       throw new ConflictException(`“${active.campaignName}” is sending to this lead file. Stop or cancel it first, then delete the file.`);
     }
-    const { deletedCount } = await this.lists.deleteOne({ _id: id });
+    const { deletedCount } = await this.mirror.write(
+      id,
+      (session) => this.lists.deleteOne({ _id: id }, { session }),
+      (result) => result.deletedCount > 0,
+    );
     if (!deletedCount) throw new NotFoundException('Contact list not found');
+    this.logger.log(`Lead file ${id} deleted`);
     // The Bulk Send page's Last Sent Rows for this file go too.
     const bulk = collection<{ listId: string | null }>('bulk_sends');
     await bulk.updateMany({}, { $unset: Object.fromEntries(CAMPAIGN_STEPS.map((step) => [`lastSentRows.${id}:${step}`, ''])) });
@@ -778,9 +739,15 @@ export class ContactsService {
     const inRow = (entries: Record<string, unknown>) =>
       Object.fromEntries(Object.entries(entries).map(([key, value]) => [`${path}.${key}`, value]));
     // A deleted row stays empty, even if a send that was in progress finishes afterwards.
-    await this.lists.updateOne(
-      { _id: listId, [`${path}.row`]: row, [`${path}.deleted`]: { $ne: true }, ...inRow(where) } as Filter<Doc<ContactList>>,
-      { $set: inRow(fields) } as UpdateFilter<Doc<ContactList>>,
+    await this.mirror.write(
+      listId,
+      (session) =>
+        this.lists.updateOne(
+          { _id: listId, [`${path}.row`]: row, [`${path}.deleted`]: { $ne: true }, ...inRow(where) } as Filter<Doc<ContactList>>,
+          { $set: inRow(fields) } as UpdateFilter<Doc<ContactList>>,
+          { session },
+        ),
+      ({ modifiedCount }) => modifiedCount > 0,
     );
   }
 }

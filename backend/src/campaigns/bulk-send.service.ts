@@ -54,7 +54,7 @@ export class BulkSendService {
       this.contacts.assignedLists(),
       this.settings.find().toArray(),
       this.campaigns.latestBulk(),
-      this.campaigns.list(),
+      this.campaigns.running(),
     ]);
     const now = Date.now();
     const settingsById = new Map(saved.map((doc) => [doc.accountId, doc]));
@@ -64,7 +64,7 @@ export class BulkSendService {
         const campaign = latest.get(account.id);
         const settings = settingsById.get(account.id) ?? null;
         const lastSentRows = await this.lastSentRows(account.id, own, settings, campaign, now);
-        const other = running.find((c) => c.status === 'running' && c.accountId === account.id && !c.bulk);
+        const other = running.find((c) => c.accountId === account.id && !c.bulk);
         return {
           account,
           files: own.map((list) => ({

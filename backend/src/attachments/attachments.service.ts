@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { del, get, head } from '@vercel/blob';
 import { randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
@@ -46,8 +46,15 @@ export function unsupportedTypeMessage() {
   return `Unsupported file type. Allowed: ${allowed}`;
 }
 
-/** A warm function instance sends many emails with the same file; download it once. */
-let downloaded: { url: string; content: Promise<Buffer> } | null = null;
+const logger = new Logger('Attachments');
+
+/**
+ * Senders send many emails with the same few files; each is downloaded once and
+ * kept, the most recently used last. Several senders with different attachments
+ * don't push each other's file out. At most 5 × 18 MB in memory.
+ */
+const MAX_CACHED_ATTACHMENTS = 5;
+const downloads = new Map<string, Promise<Buffer>>();
 
 @Injectable()
 export class AttachmentsService {
@@ -96,21 +103,27 @@ export class AttachmentsService {
       url: blob.url,
     };
     await this.attachments.insertOne({ _id: id, ...attachment });
+    logger.log(`Uploaded ${originalName} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`);
     return attachment;
   }
 
   async file(attachment: Attachment): Promise<AttachmentFile> {
-    let entry = downloaded;
-    if (entry?.url !== attachment.url) {
-      const current = { url: attachment.url, content: download(attachment.url) };
-      current.content.catch(() => {
-        if (downloaded === current) downloaded = null;
+    const { url } = attachment;
+    let content = downloads.get(url);
+    if (content) {
+      downloads.delete(url);
+    } else {
+      const started = download(url);
+      started.catch(() => {
+        if (downloads.get(url) === started) downloads.delete(url);
       });
-      downloaded = entry = current;
+      content = started;
     }
+    downloads.set(url, content);
+    while (downloads.size > MAX_CACHED_ATTACHMENTS) downloads.delete(downloads.keys().next().value!);
     return {
       filename: attachment.originalName,
-      content: await entry.content,
+      content: await content,
       contentType: attachment.mimeType,
     };
   }
@@ -118,12 +131,16 @@ export class AttachmentsService {
   async remove(id: string): Promise<void> {
     const attachment = await this.get(id);
     await del(attachment.url);
+    downloads.delete(attachment.url);
     await this.attachments.deleteOne({ _id: id });
   }
 }
 
 async function download(url: string): Promise<Buffer> {
+  const startedAt = Date.now();
   const result = await get(url, { access: 'private' });
   if (result?.statusCode !== 200) throw new Error('The attachment file is missing from storage. Upload it again.');
-  return Buffer.from(await new Response(result.stream).arrayBuffer());
+  const content = Buffer.from(await new Response(result.stream).arrayBuffer());
+  logger.log(`Downloaded attachment from storage (${(content.length / 1024 / 1024).toFixed(1)} MB) in ${Date.now() - startedAt}ms`);
+  return content;
 }

@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorText, type Account, type Campaign, type CampaignStatus, type EmailKey, type ListSummary } from "@/lib/api";
-import { driveCampaign, onCampaignUpdate } from "@/lib/campaign-runner";
+import { api, errorText, type Account, type Campaign, type CampaignStatus, type CampaignSummary, type EmailKey, type ListSummary } from "@/lib/api";
+import { onCampaignUpdate, useLiveCampaign } from "@/lib/live";
 import type { Draft } from "@/lib/draft";
 import { formatBytes, formatDateTime, formatDuration, formatNumber, senderLabel } from "@/lib/format";
 import type { RowRange } from "@/lib/range";
@@ -56,9 +56,8 @@ export function SendPanel({
 }) {
   const { confirm, toast } = useNotifications();
   const [stats, setStats] = useState<{ key: string; value: RangeCheck | null; error: string | null } | null>(null);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [active, setActive] = useState<Campaign | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const lastAttempts = useRef(0);
@@ -111,44 +110,22 @@ export function SendPanel({
       .catch(() => undefined);
   }, []);
 
+  // The campaign shown, kept up to date by the backend (see lib/live). The lead table refreshes as rows are sent.
+  const active = useLiveCampaign(activeId);
+  const attempts = active ? active.sent + active.failed : null;
   useEffect(() => {
-    if (!activeId) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const poll = async () => {
-      try {
-        const campaign = await api.campaigns.get(activeId);
-        if (stopped) return;
-        setActive(campaign);
-        setCampaigns((list) => list.map((c) => (c.id === campaign.id ? { ...campaign, log: undefined } : c)));
-        const attempts = campaign.sent + campaign.failed;
-        if (attempts !== lastAttempts.current) {
-          lastAttempts.current = attempts;
-          onRowsChanged();
-        }
-        if (campaign.status === "running") timer = setTimeout(poll, 2000);
-      } catch {
-        if (!stopped) timer = setTimeout(poll, 5000);
-      }
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
+    if (attempts === null || attempts === lastAttempts.current) return;
+    lastAttempts.current = attempts;
+    onRowsChanged();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId]);
+  }, [attempts]);
 
-  // Running campaigns are sent by the dashboard (see lib/campaign-runner), whichever page is open.
+  // The backend sends every campaign and pushes each change, whichever page started it.
   useEffect(
     () =>
       onCampaignUpdate((campaign) => {
-        setCampaigns((list) => list.map((c) => (c.id === campaign.id ? { ...campaign, log: undefined } : c)));
-        if (campaign.status !== "running") {
-          setActive((current) => (current?.id === campaign.id ? campaign : current));
-          onRowsChanged();
-        }
+        setCampaigns((list) => (list.some((c) => c.id === campaign.id) ? list.map((c) => (c.id === campaign.id ? campaign : c)) : [campaign, ...list]));
+        if (campaign.status !== "running") onRowsChanged();
       }),
     [onRowsChanged],
   );
@@ -182,7 +159,7 @@ export function SendPanel({
     const count = toSend ?? range.to - range.from + 1;
     if (!(await confirm({
       title: `Send ${formatNumber(count)} emails?`,
-      description: `Send the ${label} from ${senderLabel(account)} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time. Keep this page open until it finishes.`,
+      description: `Send the ${label} from ${senderLabel(account)} to rows ${range.from}–${range.to} of ${list.fileName}. Emails are sent about every ${draft.delaySeconds} seconds and can be cancelled at any time. It keeps sending even if you close this page.`,
       confirmLabel: "Start sending",
       tone: "primary",
     }))) return;
@@ -203,10 +180,9 @@ export function SendPanel({
         email,
       });
       lastAttempts.current = 0;
-      setCampaigns((list) => [campaign, ...list]);
-      setActive(campaign);
+      // The socket may have added it already.
+      setCampaigns((list) => [campaign, ...list.filter((c) => c.id !== campaign.id)]);
       setActiveId(campaign.id);
-      driveCampaign(campaign.id);
       toast("Campaign started.", "success");
     } catch (err) {
       setStartError(errorText(err));
@@ -218,7 +194,7 @@ export function SendPanel({
   async function cancel(campaign: Campaign) {
     if (!(await confirm({ title: "Stop campaign?", description: "Emails already sent cannot be unsent.", confirmLabel: "Stop campaign", tone: "danger" }))) return;
     try {
-      setActive(await api.campaigns.cancel(campaign.id));
+      await api.campaigns.cancel(campaign.id);
       toast("Campaign stopped.", "info");
     } catch (err) {
       setStartError(errorText(err));
@@ -430,7 +406,7 @@ export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; o
 
       {running && (
         <Alert tone="info">
-          Keep this page open while sending — it starts each batch of emails. If you close it, sending pauses and picks up where it left off when you open the page again.
+          Sending runs on the server, so you can close this page or the browser. Progress shows here whenever it’s open.
         </Alert>
       )}
 

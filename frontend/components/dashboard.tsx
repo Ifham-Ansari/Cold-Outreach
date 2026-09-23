@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Bell, BookUser, ChartPie, FileUp, History, Layers, LayoutDashboard, LogOut, Mail, Menu, Send, Users, X } from "lucide-react";
 import { api, errorText, signOut, type Account, type CampaignStep, type EmailKey, type ListSummary } from "@/lib/api";
 import { useAutosave } from "@/lib/autosave";
-import { driveCampaign, setCampaignRunnerActive } from "@/lib/campaign-runner";
 import { browserDraftsMigrated, campaignsInput, draftFromTemplate, type Draft } from "@/lib/draft";
+import { connectLive } from "@/lib/live";
 import { EMPTY_RANGE, parseRange } from "@/lib/range";
 import { AccountPage, type AccountTab } from "./account-page";
 import { AnalyticsPage } from "./analytics-page";
@@ -103,23 +103,8 @@ export default function Dashboard() {
     api.contacts.list().then((lists) => setList((current) => current ?? lists[0] ?? null)).catch(() => undefined);
   }, []);
 
-  // Running campaigns keep sending while the dashboard is open, whichever page is shown,
-  // and scheduled bulk sends start from here when their time comes.
-  useEffect(() => {
-    setCampaignRunnerActive(true);
-    const driveActive = () =>
-      api.campaigns
-        .list()
-        .then((campaigns) => campaigns.filter((c) => c.status === "running" || c.status === "scheduled").forEach((c) => driveCampaign(c.id)))
-        .catch(() => undefined);
-    void driveActive();
-    // Also picks up sends started, resumed or scheduled on another device.
-    const timer = setInterval(driveActive, 60_000);
-    return () => {
-      clearInterval(timer);
-      setCampaignRunnerActive(false);
-    };
-  }, []);
+  // The backend sends every campaign by itself and pushes progress over a socket while the dashboard is open.
+  useEffect(() => connectLive(), []);
 
   useEffect(() => {
     const onHashChange = () => setLocation(parseLocation(window.location.hash));
@@ -336,7 +321,7 @@ function NavItem({ active, onClick, icon, children }: { active: boolean; onClick
       )}
     >
       {active && (
-        <span aria-hidden className="absolute top-1/2 left-0 h-5 w-[3px] -translate-y-1/2 rounded-r-full bg-linear-to-b from-indigo-500 to-violet-500" />
+        <span aria-hidden className="absolute top-1/2 left-0 h-5 w-0.75 -translate-y-1/2 rounded-r-full bg-linear-to-b from-indigo-500 to-violet-500" />
       )}
       <span
         aria-hidden

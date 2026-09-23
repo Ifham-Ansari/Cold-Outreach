@@ -10,13 +10,14 @@ import {
   type Account,
   type AccountOutreach,
   type Campaign,
+  type CampaignStatus,
   type CampaignStep,
   type EligibleLead,
   type EmailKey,
   type StepSummary,
 } from "@/lib/api";
 import { useAutosave } from "@/lib/autosave";
-import { driveCampaign, onCampaignUpdate } from "@/lib/campaign-runner";
+import { onCampaignUpdate, onReconnect, useLiveCampaign } from "@/lib/live";
 import {
   accountDraftFromTemplate,
   accountInput,
@@ -79,8 +80,22 @@ export function AccountPage({
   }, [accountId, version, syncClock]);
 
   // Eligibility is decided by the server. These only ask it again when something may have changed:
-  // a run of this sender finished, the tab became visible again, or the next follow-up came due.
-  useEffect(() => onCampaignUpdate((campaign) => campaign.accountId === accountId && refresh()), [accountId, refresh]);
+  // one of this sender's campaigns changed status, the connection came back, the tab became visible
+  // again, or the next follow-up came due. Progress within a campaign is handled by OutreachTab.
+  const statuses = useRef(new Map<string, CampaignStatus>());
+  useEffect(() => {
+    statuses.current = new Map(data?.campaigns.map((c) => [c.id, c.status]));
+  }, [data]);
+  useEffect(
+    () =>
+      onCampaignUpdate((campaign) => {
+        if (campaign.accountId !== accountId || statuses.current.get(campaign.id) === campaign.status) return;
+        statuses.current.set(campaign.id, campaign.status);
+        refresh();
+      }),
+    [accountId, refresh],
+  );
+  useEffect(() => onReconnect(refresh), [refresh]);
   useEffect(() => {
     const onVisible = () => document.visibilityState === "visible" && refresh();
     document.addEventListener("visibilitychange", onVisible);
@@ -216,7 +231,18 @@ function OutreachTab({
   const latest = data.campaigns[0];
   const showProgress =
     latest && (latest.status === "running" || (latest.finishedAt && Date.parse(latest.finishedAt) > Date.parse(data.now) - 24 * 60 * 60 * 1000));
-  const campaign = useLiveCampaign(showProgress ? latest.id : null, refresh);
+  const campaign = useLiveCampaign(showProgress ? latest.id : null);
+  // The sender's numbers change with every lead its campaign processes.
+  const processed = campaign && { id: campaign.id, count: campaign.sent + campaign.failed + campaign.skipped };
+  const lastProcessed = useRef<{ id: string; count: number } | null>(null);
+  useEffect(() => {
+    if (!processed) return;
+    const last = lastProcessed.current;
+    if (last?.id === processed.id && last.count !== processed.count) refresh();
+    lastProcessed.current = processed;
+    // processed is rebuilt every render; its id and count are what matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [processed?.id, processed?.count, refresh]);
   const busy = data.campaigns.some((c) => c.status === "running");
   const columns = [...new Set(data.files.flatMap((file) => file.columns))];
 
@@ -574,7 +600,7 @@ function ReviewPanel({
     if (
       !(await confirm({
         title: `Send ${label} to ${formatNumber(count)} lead${count === 1 ? "" : "s"}?`,
-        description: `From ${senderLabel(account)}, about every ${delaySeconds} seconds. You can cancel at any time. Keep this page open until it finishes.`,
+        description: `From ${senderLabel(account)}, about every ${delaySeconds} seconds. You can cancel at any time. It keeps sending even if you close this page.`,
         confirmLabel: `Send ${stepLabel(step).toLowerCase()}`,
         tone: "primary",
       }))
@@ -593,7 +619,6 @@ function ReviewPanel({
         attachmentId: content.attachmentChoice === "none" ? null : (content.attachment?.id ?? null),
         delaySeconds,
       });
-      driveCampaign(campaign.id);
       toast(`${emailLabel(email)} started for ${formatNumber(campaign.toSend)} lead${campaign.toSend === 1 ? "" : "s"}.`, "success");
       onStarted();
     } catch (err) {
@@ -717,38 +742,6 @@ function ReviewPanel({
       )}
     </div>
   );
-}
-
-/** Polls a campaign (with its log) while it runs, calling `onProgress` whenever another lead is processed. */
-function useLiveCampaign(id: string | null, onProgress: () => void): Campaign | null {
-  const [campaign, setCampaign] = useState<Campaign | null>(null);
-
-  useEffect(() => {
-    if (!id) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let processed: number | null = null;
-    const poll = async () => {
-      try {
-        const next = await api.campaigns.get(id);
-        if (stopped) return;
-        setCampaign(next);
-        const done = next.sent + next.failed + next.skipped;
-        if (processed !== null && done !== processed) onProgress();
-        processed = done;
-        if (next.status === "running") timer = setTimeout(poll, 2000);
-      } catch {
-        if (!stopped) timer = setTimeout(poll, 5000);
-      }
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, [id, onProgress]);
-
-  return campaign?.id === id ? campaign : null;
 }
 
 function Metric({ label, value, detail, highlight = false }: { label: string; value: string; detail: string; highlight?: boolean }) {

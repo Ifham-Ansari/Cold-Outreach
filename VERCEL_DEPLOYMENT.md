@@ -1,5 +1,7 @@
 # Deploying to Vercel (free Hobby plan)
 
+> **The backend no longer runs on Vercel.** It now sends campaigns in the background on its own and pushes progress to the dashboard over WebSockets (Socket.IO). Vercel Functions stop after each request and can't hold WebSocket connections. Run the backend as an always-on Node server instead, for example on Railway, Render, Fly.io or a VPS: `pnpm install`, `pnpm --filter backend build`, then `node dist/main` in `backend/`, with the same environment variables as below. The frontend (Step 7) can stay on Vercel, with `NEXT_PUBLIC_API_URL` pointing at that server. The MongoDB Atlas and Blob store steps still apply. The sections below about sending runs and the function timeout describe the old Vercel setup.
+
 The app runs as two Vercel projects from the same GitHub repository:
 
 | Project | Root Directory | What it is |

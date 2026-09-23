@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Layers, Pencil } from "lucide-react";
-import { api, EMAIL_KEYS, errorText, type BulkOverview, type BulkPreview, type BulkSender, type BulkStatus, type BulkTarget, type EmailKey } from "@/lib/api";
-import { driveCampaign, onCampaignUpdate } from "@/lib/campaign-runner";
+import { api, EMAIL_KEYS, errorText, type BulkOverview, type BulkPreview, type BulkSender, type BulkStatus, type BulkTarget, type CampaignStatus, type EmailKey } from "@/lib/api";
+import { onCampaignUpdate, onReconnect } from "@/lib/live";
 import { formatCountdown, formatDate, formatDateTime, formatDuration, formatNumber, senderLabel } from "@/lib/format";
 import { emailLabel, inSentence, stepLabel, stepOfEmail, useServerNow } from "@/lib/sequence";
 import { InitialDayHint } from "./account-page";
@@ -31,35 +31,49 @@ const NOTES_MAX = 2000;
 export function BulkSendPage({ onOpenAccount, onImport, onAddSender }: { onOpenAccount: (accountId: string) => void; onImport: () => void; onAddSender: () => void }) {
   const [data, setData] = useState<BulkOverview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
   const [openId, setOpenId] = useState<string | null>(null);
   const [now, syncClock] = useServerNow();
-  const refresh = useCallback(() => setVersion((v) => v + 1), []);
+  // One request at a time: changes pushed while it loads are picked up by a single request after it.
+  const loading = useRef(false);
+  const stale = useRef(false);
+  const refresh = useCallback(
+    function load() {
+      if (loading.current) {
+        stale.current = true;
+        return;
+      }
+      loading.current = true;
+      api.bulk
+        .overview()
+        .then((next) => {
+          syncClock(next.now);
+          setData(next);
+          setError(null);
+        })
+        .catch((err) => setError(errorText(err)))
+        .finally(() => {
+          loading.current = false;
+          if (stale.current) {
+            stale.current = false;
+            load();
+          }
+        });
+    },
+    [syncClock],
+  );
+  useEffect(() => refresh(), [refresh]);
 
+  // The backend pushes every campaign change (see lib/live). The page reloads for progress of a bulk send,
+  // and for any campaign starting or ending, since a bulk send waits while its sender sends something else.
   useEffect(() => {
-    let cancelled = false;
-    api.bulk
-      .overview()
-      .then((next) => {
-        if (cancelled) return;
-        syncClock(next.now);
-        setData(next);
-        setError(null);
-      })
-      .catch((err) => !cancelled && setError(errorText(err)));
-    return () => {
-      cancelled = true;
-    };
-  }, [version, syncClock]);
-
-  // Progress comes from the server: often while something is sending, otherwise now and then.
-  const live = data?.senders.some((sender) => sender.status === "sending" || sender.status === "waiting") ?? false;
-  useEffect(() => {
-    if (!data) return;
-    const timer = setTimeout(refresh, live ? 3000 : 30_000);
-    return () => clearTimeout(timer);
-  }, [data, live, refresh]);
-  useEffect(() => onCampaignUpdate((campaign) => campaign.bulk && refresh()), [refresh]);
+    const seen = new Map<string, CampaignStatus>();
+    return onCampaignUpdate((campaign) => {
+      const changed = seen.get(campaign.id) !== campaign.status;
+      seen.set(campaign.id, campaign.status);
+      if (campaign.bulk || changed) refresh();
+    });
+  }, [refresh]);
+  useEffect(() => onReconnect(refresh), [refresh]);
 
   const count = (...statuses: BulkStatus[]) => data?.senders.filter((sender) => statuses.includes(sender.status)).length ?? 0;
 
@@ -82,7 +96,7 @@ export function BulkSendPage({ onOpenAccount, onImport, onAddSender }: { onOpenA
       />
 
       <Alert tone="info">
-        Sending runs while this app is open in a browser tab, on any page. A scheduled send starts at its time if a tab is open, or as soon as you open one. If every tab is closed, sending waits and picks up where it left off. Nothing is sent twice.
+        Sending runs on the server, whether or not this app is open. A scheduled send starts at its time by itself. If the server restarts, sending picks up where it left off. Nothing is sent twice.
       </Alert>
       {error && <Alert tone="danger">{error}</Alert>}
       {!data && !error && (
@@ -218,8 +232,7 @@ function SenderCard({
     setBusy(action);
     setActionError(null);
     try {
-      const updated = await api.campaigns[action](campaign.id);
-      if (action === "resume") driveCampaign(updated.id);
+      await api.campaigns[action](campaign.id);
       onChanged();
     } catch (err) {
       setActionError(errorText(err));
@@ -581,7 +594,7 @@ function ConfigPanel({ sender, now, onStarted, onOpenAccount }: { sender: BulkSe
     const when = startAt ? formatDateTime(startAt.toISOString()) : null;
     const ok = await confirm({
       title: when ? `Schedule the ${inSentence(label)} for ${name}?` : `Send the ${inSentence(label)} from ${name}?`,
-      description: `${formatNumber(result.toSend)} email${result.toSend === 1 ? "" : "s"} to rows ${fromRow}–${toRow} of ${file.fileName}, about every ${delay} seconds${when ? `, starting ${when}` : ""}. It uses the ${inSentence(label)} saved for ${name}. Keep this app open in a browser tab while it sends.`,
+      description: `${formatNumber(result.toSend)} email${result.toSend === 1 ? "" : "s"} to rows ${fromRow}–${toRow} of ${file.fileName}, about every ${delay} seconds${when ? `, starting ${when}` : ""}. It uses the ${inSentence(label)} saved for ${name}. It sends from the server, so you can close this tab.`,
       confirmLabel: when ? "Schedule" : "Start sending",
       tone: "primary",
     });
@@ -589,8 +602,7 @@ function ConfigPanel({ sender, now, onStarted, onOpenAccount }: { sender: BulkSe
     setStarting(true);
     setStartError(null);
     try {
-      const campaign = await api.bulk.start(account.id, { ...target, delaySeconds: delay });
-      driveCampaign(campaign.id);
+      await api.bulk.start(account.id, { ...target, delaySeconds: delay });
       toast(when ? `Scheduled for ${when} from ${senderLabel(account)}.` : `Sending started from ${senderLabel(account)}.`, "success");
       onStarted();
     } catch (err) {

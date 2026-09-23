@@ -1,4 +1,4 @@
-import { Controller, Get, SetMetadata } from '@nestjs/common';
+import { Controller, Get, Logger, SetMetadata } from '@nestjs/common';
 import { IS_PUBLIC_KEY } from './auth/auth.guard.js';
 import { pingDatabase } from './common/database.js';
 
@@ -23,7 +23,7 @@ export class HealthController {
     try {
       await pingDatabase();
     } catch (err) {
-      console.error('Health check: database ping failed', err);
+      new Logger('Health').error(`Database ping failed: ${(err as Error).message}`);
       database = 'unreachable (check MONGODB_URI and Atlas Network Access)';
     }
     return { ok: missingEnv.length === 0 && database === 'connected', missingEnv, database };

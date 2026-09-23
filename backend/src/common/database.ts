@@ -1,5 +1,8 @@
 import { attachDatabasePool } from '@vercel/functions';
-import { type Collection, MongoClient } from 'mongodb';
+import { Logger } from '@nestjs/common';
+import { type ClientSession, type Collection, MongoClient } from 'mongodb';
+
+const logger = new Logger('MongoDB');
 
 /** Documents use the app's own id as `_id`, so lookups by id hit the primary index. */
 export type Doc<T> = T & { _id: string };
@@ -14,6 +17,8 @@ function mongo(): MongoClient {
   // idle connections before a function instance is suspended; it is a no-op elsewhere.
   client = new MongoClient(uri, { maxIdleTimeMS: 60_000 });
   attachDatabasePool(client);
+  logger.log(`Connecting to database "${process.env.MONGODB_DB || 'cold-outreach'}"`);
+  client.on('serverHeartbeatFailed', (event) => logger.warn(`Lost contact with ${event.connectionId}: ${event.failure.message}`));
   return client;
 }
 
@@ -21,6 +26,26 @@ export function collection<T>(name: string): Collection<Doc<T>> {
   return mongo()
     .db(process.env.MONGODB_DB || 'cold-outreach')
     .collection<Doc<T>>(name);
+}
+
+/** A session, whose `operationTime` after a write says when the write happened (see CollectionMirror). */
+export function startSession(): ClientSession {
+  return mongo().startSession();
+}
+
+/**
+ * Indexes for the queries run while sending (which campaigns a sender is running,
+ * the newest bulk send per sender, a sender's lead files). Creating one that exists does nothing.
+ */
+export async function ensureIndexes(): Promise<void> {
+  const campaigns = collection('campaigns');
+  await Promise.all([
+    campaigns.createIndex({ status: 1, accountId: 1 }),
+    campaigns.createIndex({ accountId: 1, createdAt: -1 }),
+    campaigns.createIndex({ createdAt: -1 }),
+    campaigns.createIndex({ bulk: 1, createdAt: -1 }),
+    collection('lists').createIndex({ assignedSenderId: 1, uploadedAt: 1 }),
+  ]);
 }
 
 export async function pingDatabase(): Promise<void> {

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { CryptoService } from '../common/crypto.service.js';
 import { collection, type Doc } from '../common/database.js';
@@ -25,6 +25,8 @@ export type AccountWithPassword = PublicAccount & { password: string };
 
 @Injectable()
 export class AccountsService {
+  private readonly logger = new Logger('Accounts');
+
   constructor(
     private readonly crypto: CryptoService,
     private readonly mailer: MailerService,
@@ -76,6 +78,7 @@ export class AccountsService {
       updatedAt: now,
     };
     await this.accounts.replaceOne({ _id: id }, record, { upsert: true });
+    this.logger.log(`Sender ${email} ${existing ? 'updated' : 'added'} (${server.host}:${server.port})`);
     return toPublic(record);
   }
 
@@ -83,7 +86,9 @@ export class AccountsService {
     const account = await this.getWithPassword(id);
     try {
       await this.mailer.verify(account);
+      this.logger.log(`Sender ${account.email}: SMTP login OK`);
     } catch (err) {
+      this.logger.warn(`Sender ${account.email}: SMTP login failed: ${describeSmtpError(err)}`);
       throw new BadRequestException(describeSmtpError(err));
     }
   }
@@ -91,6 +96,7 @@ export class AccountsService {
   async remove(id: string): Promise<void> {
     const { deletedCount } = await this.accounts.deleteOne({ _id: id });
     if (!deletedCount) throw new NotFoundException('Sender account not found');
+    this.logger.log(`Sender ${id} removed`);
   }
 
   private async find(id: string): Promise<Doc<StoredAccount>> {
@@ -116,6 +122,7 @@ export class AccountsService {
     // A login rejection explains more than a connection error from a fallback host.
     const best =
       errors.find((e) => (e as { code?: string }).code === 'EAUTH') ?? errors[0];
+    this.logger.warn(`Sender ${email}: could not log in to any SMTP server: ${describeSmtpError(best)}`);
     throw new BadRequestException(describeSmtpError(best));
   }
 }

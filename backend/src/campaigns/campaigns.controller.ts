@@ -11,7 +11,7 @@ export class CampaignsController {
     return this.campaigns.list();
   }
 
-  /** Creates the campaign; the dashboard then calls POST /campaigns/:id/run until it finishes. */
+  /** Creates the campaign; the server sends it (see CampaignRunner) and pushes its progress over the socket. */
   @Post()
   start(@Body() dto: CreateCampaignDto) {
     return this.campaigns.start(dto);
@@ -31,12 +31,6 @@ export class CampaignsController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.campaigns.get(id);
-  }
-
-  /** Sends emails for up to 3 minutes, then returns so the request stays under Vercel's 5-minute limit. */
-  @Post(':id/run')
-  run(@Param('id') id: string) {
-    return this.campaigns.run(id);
   }
 
   @Post(':id/cancel')

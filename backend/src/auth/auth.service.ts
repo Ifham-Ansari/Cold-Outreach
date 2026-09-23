@@ -1,10 +1,12 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const TOKEN_TTL_SECONDS = 12 * 60 * 60;
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger('Auth');
+
   login(username: string, password: string) {
     const expectedUsername = process.env.AUTH_USERNAME;
     const expectedPassword = process.env.AUTH_PASSWORD;
@@ -15,9 +17,11 @@ export class AuthService {
     }
 
     if (!matches(username, expectedUsername) || !matches(password, expectedPassword)) {
+      this.logger.warn(`Failed login attempt for "${username}"`);
       throw new UnauthorizedException('Invalid username or password.');
     }
 
+    this.logger.log(`Signed in as "${username}"`);
     const expiresAt = Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS;
     const payload = `${expectedUsername}.${expiresAt}`;
     return { token: `${payload}.${this.sign(payload, secret)}`, expiresAt };

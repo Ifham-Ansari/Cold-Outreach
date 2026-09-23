@@ -24,7 +24,7 @@ export class BulkSendController {
     return this.bulk.saveNotes(accountId, dto.notes);
   }
 
-  /** Starts (or schedules) the bulk send; the dashboard then calls POST /campaigns/:id/run until it finishes. */
+  /** Starts (or schedules) the bulk send; the server sends it when its time comes. */
   @Post(':accountId/start')
   start(@Param('accountId') accountId: string, @Body() dto: StartBulkSendDto) {
     return this.bulk.start(accountId, dto);

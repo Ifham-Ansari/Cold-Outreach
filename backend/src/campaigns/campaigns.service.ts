@@ -2,17 +2,21 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { Filter, UpdateFilter } from 'mongodb';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { SendMailOptions, Transporter } from 'nodemailer';
 import { AccountsService, type AccountWithPassword, type PublicAccount } from '../accounts/accounts.service.js';
 import { type AttachmentFile, AttachmentsService } from '../attachments/attachments.service.js';
 import { collection, type Doc, withoutMongoId } from '../common/database.js';
+import { seconds } from '../common/logging.js';
 import { describeSmtpError, isFatalSmtpError, MailerService } from '../common/mailer.service.js';
 import { type ContactList, type ContactRow, ContactsService, planRange } from '../contacts/contacts.service.js';
 import { TemplatesService } from '../templates/templates.service.js';
+import { CampaignEvents } from './campaign-events.js';
 import type { CreateCampaignDto, StartStepDto, TestEmailDto } from './dto/create-campaign.dto.js';
 import {
   CAMPAIGN_STEPS,
@@ -40,6 +44,8 @@ export type CampaignStatus = 'scheduled' | 'running' | 'paused' | 'completed' | 
 
 /** Campaigns that haven't finished yet. */
 const ACTIVE_STATUSES: CampaignStatus[] = ['scheduled', 'running', 'paused'];
+/** Campaigns the runner sends, or starts when their time comes. */
+const SENDABLE_STATUSES: CampaignStatus[] = ['scheduled', 'running'];
 
 export interface CampaignLogEntry {
   row: number;
@@ -117,8 +123,11 @@ export interface BulkContent {
   source: 'sender' | 'campaigns';
 }
 
+/** A campaign as lists and live updates show it: without its log, subject and body (only one campaign's page shows those). */
+export type CampaignSummary = Omit<Campaign, 'log' | 'subject' | 'body'>;
+
 /** A bulk send with how far it has got: every row up to `processedThrough` has been handled. */
-export type BulkCampaign = Omit<Campaign, 'log'> & { processedThrough: number };
+export type BulkCampaign = CampaignSummary & { processedThrough: number };
 
 interface QueueEntry {
   /** Missing on single-file campaigns, which use the campaign's `listId`. */
@@ -145,50 +154,50 @@ interface StoredCampaign extends Campaign {
 
 export interface RunResult {
   campaign: Campaign;
-  /** How long the browser waits before calling run again. */
-  retryAfterMs: number;
+  /** How long to wait before the next run, or null when a scheduled send waits for its sender to be free. */
+  retryAfterMs: number | null;
 }
 
 /*
- * Vercel Functions on the Hobby plan are stopped after 300 seconds, but a
- * campaign of 50 emails with a 6-second pause takes 6–8 minutes. So the
- * campaign is sent in runs: the browser calls POST /campaigns/:id/run, which
- * sends emails for at most WORK_BUDGET_MS, saves its place after every email,
- * and returns. The browser then calls it again until the campaign finishes.
+ * The server sends each campaign in runs (see CampaignRunner). A run sends
+ * emails for at most WORK_BUDGET_MS, saves its place after every email, and
+ * holds a lease on the campaign so two runs never send it at once. Short runs
+ * mean a campaign whose server was killed mid-run is free again soon.
  *
- * Worst case for one run: 180 s budget + one 90 s send + database writes < 300 s.
+ * Worst case for one run: 60 s budget + one 90 s send + database writes < 200 s lease.
  */
-const WORK_BUDGET_MS = 180_000;
+const WORK_BUDGET_MS = 60_000;
 const SEND_TIMEOUT_MS = 90_000;
-/** Longer than the 300 s platform limit, so a run that was killed frees the campaign soon after. */
-const LEASE_MS = 320_000;
-const BUSY_RETRY_MS = 10_000;
-/** How often the dashboard checks a scheduled bulk send before its time, and while its sender is busy. */
-const SCHEDULE_CHECK_MS = 60_000;
-const WAITING_RETRY_MS = 15_000;
+/** Longer than the longest run, so a campaign whose run was killed is free again soon after. */
+const LEASE_MS = 200_000;
 const MAX_CONSECUTIVE_FAILURES = 5;
 const LOG_ENTRIES_RETURNED = 200;
 const HIDDEN_FIELDS = { queue: 0, position: 0, consecutiveFailures: 0, leaseUntil: 0, inFlight: 0 } as const;
+/** A campaign without its queue, log, email and bookkeeping: what lists and live updates send. */
+const SUMMARY_FIELDS = { ...HIDDEN_FIELDS, log: 0, subject: 0, body: 0 } as const;
 const INTERRUPTED_MESSAGE =
   'Sending was interrupted, so delivery is unknown. It was not retried automatically, to avoid a duplicate. Check the Sent folder before sending it again.';
 
 @Injectable()
 export class CampaignsService {
+  private readonly logger = new Logger('Campaigns');
+
   constructor(
     private readonly accounts: AccountsService,
     private readonly contacts: ContactsService,
     private readonly attachments: AttachmentsService,
     private readonly mailer: MailerService,
     private readonly templates: TemplatesService,
+    private readonly events: CampaignEvents,
   ) {}
 
   private get campaigns() {
     return collection<StoredCampaign>('campaigns');
   }
 
-  async list(accountId?: string): Promise<Omit<Campaign, 'log'>[]> {
+  async list(accountId?: string): Promise<CampaignSummary[]> {
     const campaigns = await this.campaigns
-      .find(accountId ? { accountId } : {}, { projection: { ...HIDDEN_FIELDS, log: 0 } })
+      .find(accountId ? { accountId } : {}, { projection: SUMMARY_FIELDS })
       .sort({ createdAt: -1 })
       .limit(50)
       .toArray();
@@ -276,7 +285,10 @@ export class CampaignsService {
       leaseUntil: null,
       inFlight: null,
     });
-    return this.get(id);
+    this.logger.log(
+      `${account.email}: created "${dto.campaignName?.trim() || list.fileName}" (${stepLabel(step)}, rows ${dto.fromRow}–${dto.toRow}): ${toSend} to send, ${queue.length - toSend} skipped`,
+    );
+    return this.announce(id);
   }
 
   /**
@@ -353,27 +365,70 @@ export class CampaignsService {
       leaseUntil: null,
       inFlight: null,
     });
-    return this.get(id);
+    this.logger.log(`${account.email}: created ${emailLabel(email)} send to picked leads: ${toSend} to send, ${queue.length - toSend} skipped`);
+    return this.announce(id);
   }
 
   /** The step each lead still waiting in a running campaign is about to get, keyed `listId:row`, per sender. */
   async queuedLeads(): Promise<Map<string, Map<string, CampaignStep>>> {
-    const running = await this.campaigns
-      .find({ status: 'running' }, { projection: { accountId: 1, listId: 1, step: 1, queue: 1, position: 1 } })
+    // Worked out in the database, so only the row numbers still to send come back, not whole queues.
+    const groups = await this.campaigns
+      .aggregate<{ _id: { accountId: string; listId: string; step: CampaignStep }; rows: number[] }>([
+        { $match: { status: 'running' } },
+        {
+          $project: {
+            accountId: 1,
+            listId: 1,
+            step: { $ifNull: ['$step', 'initial'] },
+            waiting: {
+              $filter: {
+                input: { $slice: ['$queue', '$position', { $max: [1, { $size: '$queue' }] }] },
+                cond: { $eq: [{ $ifNull: ['$$this.skipReason', null] }, null] },
+              },
+            },
+          },
+        },
+        { $unwind: '$waiting' },
+        {
+          $group: {
+            _id: { accountId: '$accountId', listId: { $ifNull: ['$waiting.listId', '$listId'] }, step: '$step' },
+            rows: { $push: '$waiting.row' },
+          },
+        },
+      ])
       .toArray();
     const byAccount = new Map<string, Map<string, CampaignStep>>();
-    for (const campaign of running) {
-      const queued = byAccount.get(campaign.accountId) ?? new Map<string, CampaignStep>();
-      byAccount.set(campaign.accountId, queued);
-      for (const entry of campaign.queue.slice(campaign.position)) {
-        if (!entry.skipReason) queued.set(leadKey(entry.listId ?? campaign.listId, entry.row), campaign.step ?? 'initial');
-      }
+    for (const { _id, rows } of groups) {
+      const queued = byAccount.get(_id.accountId) ?? new Map<string, CampaignStep>();
+      byAccount.set(_id.accountId, queued);
+      for (const row of rows) queued.set(leadKey(_id.listId, row), _id.step);
     }
+    // A sender with a running campaign counts as sending even when nothing is left to send.
+    for (const { accountId } of await this.running()) if (!byAccount.has(accountId)) byAccount.set(accountId, new Map());
     return byAccount;
   }
 
-  /** Sends the next emails of a running campaign for up to WORK_BUDGET_MS. */
-  async run(id: string): Promise<RunResult> {
+  /** The campaigns sending right now, with just enough to name them. */
+  async running(): Promise<Pick<Campaign, 'id' | 'accountId' | 'campaignName' | 'bulk'>[]> {
+    return this.campaigns.find({ status: 'running' }, { projection: { _id: 0, id: 1, accountId: 1, campaignName: 1, bulk: 1 } }).toArray();
+  }
+
+  /** Campaigns that are sending or waiting to start, for the runner to pick up when the server starts. */
+  async unfinishedIds(): Promise<string[]> {
+    const docs = await this.campaigns.find({ status: { $in: SENDABLE_STATUSES } }, { projection: { _id: 1 } }).toArray();
+    return docs.map((doc) => doc._id);
+  }
+
+  /** The sender's bulk sends whose start time has come and that wait for the sender to be free. */
+  async waitingIds(accountId: string): Promise<string[]> {
+    const docs = await this.campaigns
+      .find({ status: 'scheduled', accountId, startAt: { $lte: new Date().toISOString() } }, { projection: { _id: 1 } })
+      .toArray();
+    return docs.map((doc) => doc._id);
+  }
+
+  /** Sends the next emails of a running campaign for up to WORK_BUDGET_MS. `signal` stops it before its next email. */
+  async run(id: string, signal?: AbortSignal): Promise<RunResult> {
     const startedAt = Date.now();
     let current = await this.find(id);
     if (current.status === 'scheduled') {
@@ -382,7 +437,12 @@ export class CampaignsService {
       if (current.status === 'scheduled') return { campaign: await this.get(id), retryAfterMs: scheduledRetryMs(current) };
     }
     if (current.status !== 'running') return { campaign: await this.get(id), retryAfterMs: 0 };
-    if (isLeased(current, startedAt)) return { campaign: await this.get(id), retryAfterMs: BUSY_RETRY_MS };
+    if (isLeased(current, startedAt)) {
+      // Held by another run, or by a server that was killed mid-run: try again once the lease runs out.
+      const retryAfterMs = Date.parse(current.leaseUntil!) - startedAt + 1000;
+      this.logger.debug(`${tag(current)}: already being sent by another run, trying again in ${seconds(retryAfterMs)}`);
+      return { campaign: await this.get(id), retryAfterMs };
+    }
 
     const leaseUntil = new Date(startedAt + LEASE_MS).toISOString();
     const campaign = await this.campaigns.findOneAndUpdate(
@@ -390,34 +450,39 @@ export class CampaignsService {
       { $set: { leaseUntil } },
       { returnDocument: 'after' },
     );
-    // Another request claimed it between the read and the update.
-    if (!campaign) return { campaign: await this.get(id), retryAfterMs: BUSY_RETRY_MS };
+    // Another run claimed it between the read and the update.
+    if (!campaign) return { campaign: await this.get(id), retryAfterMs: LEASE_MS };
 
+    const before = { sent: campaign.sent, failed: campaign.failed, skipped: campaign.skipped };
+    this.logger.log(`${tag(campaign)}: run started at row ${campaign.position + 1} of ${campaign.queue.length}`);
     try {
-      await this.sendBatch(campaign, startedAt + WORK_BUDGET_MS);
+      await this.sendBatch(campaign, startedAt + WORK_BUDGET_MS, signal);
     } finally {
-      await this.campaigns.updateOne({ _id: id, leaseUntil }, { $set: { leaseUntil: null, currentRow: null } });
+      await this.save({ _id: id, leaseUntil }, { $set: { leaseUntil: null, currentRow: null } });
     }
 
     const after = await this.get(id);
     const untilNextSend = after.nextSendAt ? Date.parse(after.nextSendAt) - Date.now() : 0;
-    // Long pauses are mostly waited out in the browser; the next run waits out the rest.
+    // Long pauses are mostly waited out between runs; the next run waits out the rest.
     const retryAfterMs = after.status === 'running' ? Math.max(0, untilNextSend - WORK_BUDGET_MS / 2) : 0;
+    this.logger.log(
+      `${tag(after)}: run ended after ${seconds(Date.now() - startedAt)}: ${after.sent - before.sent} sent, ${after.failed - before.failed} failed, ` +
+        `${after.skipped - before.skipped} skipped this run (total ${after.sent}/${after.toSend} sent), status ${after.status}` +
+        (after.status === 'running' ? `, next run in ${seconds(retryAfterMs)}` : ''),
+    );
     return { campaign: after, retryAfterMs };
   }
 
   async cancel(id: string): Promise<Campaign> {
-    const { matchedCount } = await this.campaigns.updateOne(
-      { _id: id, status: { $in: ACTIVE_STATUSES } },
-      { $set: { cancelRequested: true } },
-    );
-    if (!matchedCount) {
+    const requested = await this.save({ _id: id, status: { $in: ACTIVE_STATUSES } }, { $set: { cancelRequested: true } });
+    if (!requested) {
       await this.find(id);
       throw new BadRequestException('This campaign is not running.');
     }
-    // A run in progress stops before its next email. If nothing is sending
-    // right now (for example the page was closed), finish the campaign here.
+    // A run in progress stops before its next email. If nothing is sending right
+    // now (it is scheduled, paused, or between runs), finish the campaign here.
     const campaign = await this.find(id);
+    this.logger.log(`${tag(campaign)}: cancel requested`);
     if (!isLeased(campaign, Date.now())) {
       await this.finish(campaign, 'cancelled', null, { leaseUntil: campaign.leaseUntil });
     }
@@ -426,14 +491,13 @@ export class CampaignsService {
 
   /** Stops a sending campaign before its next email. Resuming carries on from the next row. */
   async pause(id: string): Promise<Campaign> {
-    const { matchedCount } = await this.campaigns.updateOne(
-      { _id: id, status: 'running', cancelRequested: false },
-      { $set: { status: 'paused' } },
-    );
-    if (!matchedCount) {
+    const paused = await this.save({ _id: id, status: 'running', cancelRequested: false }, { $set: { status: 'paused' } });
+    if (!paused) {
       await this.find(id);
       throw new BadRequestException('Only a campaign that is sending can be paused.');
     }
+    this.logger.log(`${tag(paused)}: paused at ${paused.sent}/${paused.toSend} sent`);
+    this.events.emit('released', paused.accountId);
     return this.get(id);
   }
 
@@ -443,7 +507,10 @@ export class CampaignsService {
     if (await this.otherRunning(campaign)) {
       throw new ConflictException(`${campaign.accountEmail} is sending another campaign. Resume this one when it finishes.`);
     }
-    await this.campaigns.updateOne({ _id: id, status: 'paused' }, { $set: { status: 'running' } });
+    if (await this.save({ _id: id, status: 'paused' }, { $set: { status: 'running' } })) {
+      this.logger.log(`${tag(campaign)}: resumed`);
+      this.events.emit('ready', id);
+    }
     return this.get(id);
   }
 
@@ -512,8 +579,11 @@ export class CampaignsService {
       leaseUntil: null,
       inFlight: null,
     });
+    this.logger.log(
+      `${account.email}: bulk send of ${emailLabel(request.email)} created for ${list.fileName} rows ${request.fromRow}–${request.toRow} (${toSend} to send, ${request.delaySeconds}s delay), ${request.startAt ? `scheduled for ${startAt}` : 'starting now'}`,
+    );
     await this.activate(await this.find(id));
-    return this.get(id);
+    return this.announce(id);
   }
 
   /** Each row of the range with the reason it can't get the step at time `at`, or null when it can. */
@@ -571,7 +641,7 @@ export class CampaignsService {
       .aggregate<Doc<StoredCampaign>>([
         { $match: { bulk: true } },
         { $sort: { createdAt: -1 } },
-        { $project: { queue: 0, log: 0, consecutiveFailures: 0, leaseUntil: 0, inFlight: 0 } },
+        { $project: { queue: 0, log: 0, subject: 0, body: 0, consecutiveFailures: 0, leaseUntil: 0, inFlight: 0 } },
         { $group: { _id: '$accountId', doc: { $first: '$$ROOT' } } },
         { $replaceRoot: { newRoot: '$doc' } },
       ])
@@ -597,8 +667,10 @@ export class CampaignsService {
     const transporter = this.mailer.createTransport(account);
     try {
       const info = await withTimeout(transporter.sendMail(message), SEND_TIMEOUT_MS);
+      this.logger.log(`${account.email}: test email sent to ${dto.to}`);
       return { ok: true, messageId: info.messageId as string, sample: sample.from };
     } catch (err) {
+      this.logger.warn(`${account.email}: test email to ${dto.to} failed: ${describeSmtpError(err)}`);
       throw new BadRequestException(describeSmtpError(err));
     } finally {
       transporter.close();
@@ -648,12 +720,15 @@ export class CampaignsService {
    */
   private async activate(campaign: Doc<StoredCampaign>) {
     if (campaign.status !== 'scheduled' || Date.parse(campaign.startAt ?? '') > Date.now()) return;
-    if (await this.otherRunning(campaign)) return;
+    if (await this.otherRunning(campaign)) {
+      this.logger.debug(`${tag(campaign)}: waiting for the sender's other campaign to finish`);
+      return;
+    }
     try {
       const account = await this.accounts.get(campaign.accountId);
       const { list, queue, toSend } = await this.planBulk(account, bulkTarget(campaign), Date.now());
       const content = await this.bulkContent(account, campaign.email ?? campaign.step);
-      await this.campaigns.updateOne(
+      const started = await this.save(
         { _id: campaign.id, status: 'scheduled', cancelRequested: false },
         {
           $set: {
@@ -669,12 +744,14 @@ export class CampaignsService {
           },
         },
       );
+      if (started) this.logger.log(`${tag(campaign)}: started, ${toSend} of ${queue.length} rows to send`);
     } catch (err) {
+      this.logger.warn(`${tag(campaign)}: didn't start: ${(err as Error).message}`);
       await this.finish(campaign, 'stopped', `Didn't start: ${(err as Error).message}`);
     }
   }
 
-  private async sendBatch(campaign: Doc<StoredCampaign>, deadline: number) {
+  private async sendBatch(campaign: Doc<StoredCampaign>, deadline: number, signal?: AbortSignal) {
     if (campaign.cancelRequested) return this.finish(campaign, 'cancelled');
     const step = campaign.step ?? 'initial';
 
@@ -689,8 +766,13 @@ export class CampaignsService {
       const attachment = campaign.attachmentId
         ? await this.attachments.file(await this.attachments.get(campaign.attachmentId))
         : null;
+      if (attachment) {
+        this.logger.debug(`${tag(campaign)}: attachment ${attachment.filename} (${(attachment.content.length / 1024 / 1024).toFixed(1)} MB) ready`);
+      }
 
       while (campaign.position < campaign.queue.length) {
+        // The server is shutting down; the next start carries on from this row.
+        if (signal?.aborted) return;
         const { row, skipReason, listId = campaign.listId } = campaign.queue[campaign.position];
         const contact = (await listFor(listId)).rows[row - 1];
 
@@ -701,18 +783,28 @@ export class CampaignsService {
 
         const reason = skipReason ?? skipReasonAtSend(contact, step, campaign.skipAlreadySent);
         if (reason) {
+          this.logger.debug(`${tag(campaign)}: row ${row} ${contact.email || '(no email)'} skipped: ${reason}`);
           await this.record(campaign, contact, 'skipped', reason);
           continue;
         }
 
         const waitMs = campaign.nextSendAt ? Math.max(0, Date.parse(campaign.nextSendAt) - Date.now()) : 0;
         if (Date.now() + waitMs > deadline) return;
-        await sleep(waitMs);
+        if (waitMs > 0) this.logger.debug(`${tag(campaign)}: waiting ${seconds(waitMs)} before row ${row}`);
+        try {
+          await sleep(waitMs, undefined, { signal });
+        } catch (err) {
+          if (signal?.aborted) return;
+          throw err;
+        }
 
         const latest = await this.campaigns.findOne({ _id: campaign.id }, { projection: { cancelRequested: 1, status: 1 } });
         if (latest?.cancelRequested) return this.finish(campaign, 'cancelled');
         // Paused: stop before this email. Resuming carries on from here.
-        if (latest?.status === 'paused') return;
+        if (latest?.status === 'paused') {
+          this.logger.log(`${tag(campaign)}: stopping before row ${row} because it was paused`);
+          return;
+        }
 
         // Checked and marked in one database operation, so a step is never sent twice to the same lead.
         const claim = await this.contacts.claimStep(
@@ -723,18 +815,21 @@ export class CampaignsService {
           step === 'initial' && !campaign.skipAlreadySent,
         );
         if (!claim) {
+          this.logger.debug(`${tag(campaign)}: row ${row} ${contact.email} skipped: ${stepLabel(step)} was already sent`);
           await this.record(campaign, contact, 'skipped', `${stepLabel(step)} was already sent to this lead`);
           continue;
         }
 
         campaign.inFlight = campaign.position;
-        await this.campaigns.updateOne(
-          { _id: campaign.id },
-          { $set: { currentRow: row, nextSendAt: null, inFlight: campaign.position } },
-        );
-        transporter ??= this.mailer.createTransport(account);
+        await this.save({ _id: campaign.id }, { $set: { currentRow: row, nextSendAt: null, inFlight: campaign.position } });
+        if (!transporter) {
+          this.logger.debug(`${tag(campaign)}: connecting to ${account.host}:${account.port}; the connection is reused for the rest of this run`);
+          // One login per run instead of one per email.
+          transporter = this.mailer.createTransport(account, { pool: true });
+        }
 
         let sendError: unknown = null;
+        const sendStartedAt = Date.now();
         try {
           await withTimeout(
             transporter.sendMail(this.buildMessage(account, contact, campaign.subject, campaign.body, attachment)),
@@ -744,7 +839,9 @@ export class CampaignsService {
           sendError = err;
         }
 
+        const progress = `${campaign.sent + campaign.failed + 1}/${campaign.toSend}`;
         if (!sendError) {
+          this.logger.log(`${tag(campaign)}: row ${row} → ${contact.email} sent in ${seconds(Date.now() - sendStartedAt)} [${progress}]`);
           await this.saveSent(listId, contact, step, campaign.id);
           await this.record(campaign, contact, 'sent', null, {
             consecutiveFailures: 0,
@@ -760,6 +857,7 @@ export class CampaignsService {
           transporter = null;
         }
         const message = describeSmtpError(sendError);
+        this.logger.warn(`${tag(campaign)}: row ${row} → ${contact.email} FAILED after ${seconds(Date.now() - sendStartedAt)} [${progress}]: ${message}`);
         await this.saveFailed(listId, contact, step, campaign.id, message, claim.previous);
         const failures = campaign.consecutiveFailures + 1;
         await this.record(campaign, contact, 'failed', message, {
@@ -834,6 +932,7 @@ export class CampaignsService {
         inFlight: null,
       });
     }
+    this.logger.warn(`${tag(campaign)}: row ${contact.row} ${contact.email} was cut off mid-send last run; marked failed, not retried`);
     await this.contacts.failStepIfSending(listId, contact.row, step, campaign.id, INTERRUPTED_MESSAGE);
     await this.record(campaign, contact, 'failed', INTERRUPTED_MESSAGE, { inFlight: null });
   }
@@ -858,13 +957,14 @@ export class CampaignsService {
       message,
       at: new Date().toISOString(),
     };
-    await this.campaigns.updateOne(
+    await this.save(
       { _id: campaign.id },
       {
         $set: { position: campaign.position, [counter]: campaign[counter], ...changes },
         $push: { log: entry },
       },
     );
+    this.events.emit('log', { campaignId: campaign.id, entry });
   }
 
   private async finish(
@@ -873,7 +973,7 @@ export class CampaignsService {
     error: string | null = null,
     condition: Partial<Pick<StoredCampaign, 'leaseUntil'>> = {},
   ) {
-    const { modifiedCount } = await this.campaigns.updateOne(
+    const ended = await this.save(
       { _id: campaign.id, status: { $in: ACTIVE_STATUSES }, ...condition },
       {
         $set: {
@@ -886,9 +986,13 @@ export class CampaignsService {
         },
       },
     );
+    if (!ended) return;
+    const summary = `${tag(ended)}: ${status} (${ended.sent} sent, ${ended.failed} failed, ${ended.skipped} skipped)`;
+    if (status === 'stopped') this.logger.error(`${summary}: ${error}`);
+    else this.logger.log(summary);
     // Ended while an email was being handed to the mail server, e.g. cancelled after a run was killed.
     const entry = campaign.inFlight != null ? campaign.queue[campaign.inFlight] : undefined;
-    if (modifiedCount && entry) {
+    if (entry) {
       await this.contacts.failStepIfSending(
         entry.listId ?? campaign.listId,
         entry.row,
@@ -897,6 +1001,23 @@ export class CampaignsService {
         INTERRUPTED_MESSAGE,
       );
     }
+    this.events.emit('released', ended.accountId);
+  }
+
+  /** Saves a change to a campaign and, when the filter matched, shows its new state on every open dashboard. */
+  private async save(filter: Filter<Doc<StoredCampaign>>, update: UpdateFilter<Doc<StoredCampaign>>) {
+    const doc = await this.campaigns.findOneAndUpdate(filter, update, { returnDocument: 'after', projection: SUMMARY_FIELDS });
+    if (doc) this.events.emit('update', toCampaign(doc));
+    return doc;
+  }
+
+  /** Shows a new campaign on every open dashboard and hands it to the runner. */
+  private async announce(id: string): Promise<Campaign> {
+    const campaign = await this.get(id);
+    const { log: _log, subject: _subject, body: _body, ...update } = campaign;
+    this.events.emit('update', update);
+    this.events.emit('ready', id);
+    return campaign;
   }
 
   private buildMessage(
@@ -924,6 +1045,11 @@ export class CampaignsService {
   }
 }
 
+/** How a campaign is named in the logs: its sender and name. */
+function tag(campaign: Pick<Campaign, 'accountEmail' | 'campaignName'>) {
+  return `[${campaign.accountEmail} · ${campaign.campaignName}]`;
+}
+
 function toCampaign<T extends { step?: CampaignStep }>(doc: Doc<T>): T {
   const campaign = withoutMongoId(doc);
   return { ...campaign, step: campaign.step ?? 'initial' };
@@ -947,10 +1073,10 @@ function bulkTarget(campaign: StoredCampaign): BulkTarget {
   return { listId: campaign.listId, step: campaign.step ?? 'initial', fromRow: campaign.fromRow ?? 1, toRow: campaign.toRow ?? 1 };
 }
 
-/** A scheduled bulk send is checked again at its start time (at least every minute), and soon while its sender is busy. */
-function scheduledRetryMs(campaign: StoredCampaign) {
+/** A scheduled bulk send is tried again at its start time. Once that has passed it waits for its sender to be free (null). */
+function scheduledRetryMs(campaign: StoredCampaign): number | null {
   const untilStart = Date.parse(campaign.startAt ?? '') - Date.now();
-  return untilStart > 0 ? Math.min(SCHEDULE_CHECK_MS, untilStart + 500) : WAITING_RETRY_MS;
+  return untilStart > 0 ? untilStart + 500 : null;
 }
 
 function isLeased(campaign: StoredCampaign, now: number) {

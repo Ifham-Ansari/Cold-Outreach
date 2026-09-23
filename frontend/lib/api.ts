@@ -275,7 +275,7 @@ export interface AccountOutreach {
   overview: OutreachOverview;
   steps: StepSummary[];
   files: FileProgress[];
-  campaigns: Campaign[];
+  campaigns: CampaignSummary[];
 }
 
 export interface OutreachIndex {
@@ -441,6 +441,9 @@ export interface BulkSettings {
   updatedAt: string;
 }
 
+/** A campaign as lists and live updates show it; only one campaign's own page loads its log, subject and body. */
+export type CampaignSummary = Omit<Campaign, "log" | "subject" | "body">;
+
 export interface BulkSender {
   account: Account;
   files: BulkFile[];
@@ -448,7 +451,7 @@ export interface BulkSender {
   settings: BulkSettings | null;
   defaultDelaySeconds: number;
   /** The sender's newest bulk send; every row up to `processedThrough` has been handled. */
-  campaign: (Campaign & { processedThrough: number }) | null;
+  campaign: (CampaignSummary & { processedThrough: number }) | null;
   status: BulkStatus;
   /** Another campaign this sender is sending right now; a bulk send waits for it. */
   busyWith: string | null;
@@ -481,12 +484,6 @@ export interface BulkPreview {
   nextDueAt: string | null;
   content: { subject: string; body: string; attachmentName: string | null; source: "sender" | "campaigns" } | null;
   contentError: string | null;
-}
-
-export interface RunResult {
-  campaign: Campaign;
-  /** Wait this long before calling run again (while the campaign is still running). */
-  retryAfterMs: number;
 }
 
 export interface EmailContent {
@@ -549,6 +546,9 @@ function readAccessToken(): string | null {
   if (!token || !(expiresAt * 1000 > Date.now())) return null;
   return token;
 }
+
+/** The sign-in token, for the live connection (see lib/live). */
+export const accessToken = readAccessToken;
 
 export function hasAccessToken() {
   return readAccessToken() !== null;
@@ -702,13 +702,11 @@ export const api = {
     remove: (id: string) => request<{ ok: true }>(`/attachments/${id}`, { method: "DELETE" }),
   },
   campaigns: {
-    list: () => request<Campaign[]>("/campaigns"),
+    list: () => request<CampaignSummary[]>("/campaigns"),
     get: (id: string) => request<Campaign>(`/campaigns/${id}`),
     start: (input: CampaignInput) => post<Campaign>("/campaigns", input),
     /** Sends one step of the sequence to leads picked on a sender's page. */
     startStep: (input: StepCampaignInput) => post<Campaign>("/campaigns/step", input),
-    /** Sends emails for up to ~3 minutes per call; call again after retryAfterMs until it finishes. */
-    run: (id: string) => post<RunResult>(`/campaigns/${id}/run`),
     cancel: (id: string) => post<Campaign>(`/campaigns/${id}/cancel`),
     pause: (id: string) => post<Campaign>(`/campaigns/${id}/pause`),
     resume: (id: string) => post<Campaign>(`/campaigns/${id}/resume`),
@@ -724,7 +722,7 @@ export const api = {
       return request<BulkPreview>(`/bulk-send/${accountId}/preview?${query}`);
     },
     saveNotes: (accountId: string, notes: string) => put<{ notes: string }>(`/bulk-send/${accountId}/notes`, { notes }),
-    /** Starts or schedules the bulk send; the dashboard then keeps it running (see lib/campaign-runner). */
+    /** Starts or schedules the bulk send; the backend sends it and pushes its progress (see lib/live). */
     start: (accountId: string, input: BulkTarget & { delaySeconds: number }) => post<Campaign>(`/bulk-send/${accountId}/start`, input),
   },
   templates: {

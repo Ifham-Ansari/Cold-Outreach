@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { BarChart3, Clock3, FileUp, Mail, Reply, Send, Trophy, Users, XCircle } from "lucide-react";
-import { api, CAMPAIGN_STEPS, errorText, type Campaign, type LeadStats, type ListSummary } from "@/lib/api";
+import { api, CAMPAIGN_STEPS, errorText, type CampaignSummary, type LeadStats, type ListSummary } from "@/lib/api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { stepLabel } from "@/lib/sequence";
 import { formatDay, HorizontalBars, Legend, SERIES_COLORS, StackedColumns, type ColumnSeries } from "./charts";
@@ -16,7 +16,7 @@ const DAILY_SERIES: ColumnSeries<"initial" | "followups">[] = [
 
 export function CrmOverview({ onNavigate }: { onNavigate: (view: "import" | "campaigns" | "history" | "leads") => void }) {
   const [lists, setLists] = useState<ListSummary[]>([]);
-  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [campaigns, setCampaigns] = useState<CampaignSummary[]>([]);
   const [stats, setStats] = useState<LeadStats | null>(null);
   const [error, setError] = useState<string | null>(null);
 

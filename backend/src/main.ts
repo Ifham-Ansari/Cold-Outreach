@@ -1,22 +1,24 @@
 import './load-env.js';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { logLevels, requestLogger } from './common/logging.js';
+import { allowedOrigins } from './common/origins.js';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { logger: logLevels() });
+  app.use(requestLogger);
   app.setGlobalPrefix('api');
-  app.enableCors({
-    // "https://app.vercel.app/" and "https://app.vercel.app" must both match the browser's Origin.
-    origin: (process.env.FRONTEND_URL ?? 'http://localhost:3000')
-      .split(',')
-      .map((url) => url.trim().replace(/\/+$/, '')),
-  });
+  app.enableCors({ origin: allowedOrigins() });
+  // On Ctrl+C or a restart, running campaigns stop before their next email and carry on when the server is back.
+  app.enableShutdownHooks();
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
 
   const port = Number(process.env.PORT ?? 4000);
   await app.listen(port);
-  console.log(`Cold Outreach API running on http://localhost:${port}/api`);
+  new Logger('Bootstrap').log(
+    `Cold Outreach API running on http://localhost:${port}/api (log level: ${process.env.LOG_LEVEL ?? 'log'})`,
+  );
 }
 
 // Not awaited: on Vercel, app.listen() is intercepted and its promise never
