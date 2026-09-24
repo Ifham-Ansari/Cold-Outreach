@@ -426,6 +426,7 @@ function StatusBadge({ contact }: { contact: ContactRow }) {
   // Won, lost and out of campaign: the lead gets no more emails.
   if (contact.outcome === "won") return <Badge tone="success" title="Out of the campaign: no more emails">Won</Badge>;
   if (contact.outcome === "lost") return <Badge title="Out of the campaign: no more emails">Lost</Badge>;
+  if (contact.outcome === "not_interested") return <Badge tone="danger" title="Out of the campaign: no more emails">Not interested</Badge>;
   if (contact.outcome === "out_of_campaign") return <Badge tone="danger">Out from campaign</Badge>;
   if (!contact.valid) return <Badge tone="warning">Invalid email</Badge>;
   if (contact.status === "sent") {

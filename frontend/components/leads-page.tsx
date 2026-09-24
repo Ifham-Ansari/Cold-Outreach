@@ -26,14 +26,16 @@ const OUTCOME_LABELS: Record<LeadOutcome, string> = {
   conversation: "Conversation",
   won: "Won",
   lost: "Lost",
+  not_interested: "Not interested",
   out_of_campaign: "Out from campaign",
 };
 /** These take the lead out of the campaign: no emails at all. */
-const OUT_OF_CAMPAIGN: LeadOutcome[] = ["won", "lost", "out_of_campaign"];
+const OUT_OF_CAMPAIGN: LeadOutcome[] = ["won", "lost", "not_interested", "out_of_campaign"];
 const OUTCOME_STYLES: Record<LeadOutcome, string> = {
   conversation: "border-amber-200 bg-amber-50 text-amber-800",
   won: "border-emerald-200 bg-emerald-50 text-emerald-800",
   lost: "border-zinc-300 bg-zinc-100 text-zinc-700",
+  not_interested: "border-rose-200 bg-rose-50 text-rose-700",
   out_of_campaign: "border-red-200 bg-red-50 text-red-700",
 };
 /** The compact selects inside table cells, which carry their own tone. */

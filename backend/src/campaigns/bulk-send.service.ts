@@ -49,11 +49,12 @@ export class BulkSendService {
   }
 
   async overview() {
-    const [accounts, lists, saved, latest, running] = await Promise.all([
+    const [accounts, lists, saved, latest, ranges, running] = await Promise.all([
       this.accounts.list(),
       this.contacts.assignedLists(),
       this.settings.find().toArray(),
       this.campaigns.latestBulk(),
+      this.campaigns.latestRanges(),
       this.campaigns.running(),
     ]);
     const now = Date.now();
@@ -63,7 +64,7 @@ export class BulkSendService {
         const own = lists.filter((list) => list.assignedSenderId === account.id);
         const campaign = latest.get(account.id);
         const settings = settingsById.get(account.id) ?? null;
-        const lastSentRows = await this.lastSentRows(account.id, own, settings, campaign, now);
+        const lastSentRows = await this.lastSentRows(account.id, own, settings, runsFor(account.id, campaign, ranges), campaign, now);
         const other = running.find((c) => c.accountId === account.id && !c.bulk);
         return {
           account,
@@ -181,38 +182,45 @@ export class BulkSendService {
 
   /**
    * Last Sent Row of each lead file and step: saved in the database and moved
-   * forward as bulk sends get through their rows. A run only moves it once it has
-   * handled its first row, and never past a row that still needs the email.
+   * forward as `runs` get through their rows, whichever page started them. A run
+   * only moves it once it has handled its first row, and never past a row that
+   * still needs the email.
    */
   private async lastSentRows(
     accountId: string,
     own: ContactList[],
     settings: StoredBulkSettings | null,
-    campaign: BulkCampaign | undefined,
+    runs: BulkCampaign[],
+    /** The newest bulk send, which fills in the settings when there are none yet. */
+    bulk: BulkCampaign | undefined,
     now: number,
   ): Promise<Record<string, number>> {
     const rows = { ...settings?.lastSentRows };
-    const reached = campaign && own.some((list) => list.id === campaign.listId) ? runReached(campaign, evaluateLeads(own, now)) : null;
-    if (reached && reached.row > (rows[reached.key] ?? 0)) {
+    const mine = runs.filter((run) => own.some((list) => list.id === run.listId));
+    if (mine.length === 0) return rows;
+    const progress = evaluateLeads(own, now);
+    const advanced: Record<string, number> = {};
+    for (const run of mine) {
+      const reached = runReached(run, progress);
+      if (!reached || reached.row <= (rows[reached.key] ?? 0)) continue;
       rows[reached.key] = reached.row;
-      await this.settings.updateOne(
-        { _id: accountId },
-        {
-          $max: { [`lastSentRows.${reached.key}`]: reached.row },
-          $setOnInsert: this.defaults(accountId, campaign!),
-        },
-        { upsert: true },
-      );
+      advanced[`lastSentRows.${reached.key}`] = reached.row;
     }
+    if (Object.keys(advanced).length === 0) return rows;
+    const at = new Date().toISOString();
+    const insert: Partial<StoredBulkSettings> = bulk ? this.defaults(accountId, bulk) : { accountId, createdAt: at, updatedAt: at };
+    await this.settings.updateOne({ _id: accountId }, { $max: advanced, $setOnInsert: insert }, { upsert: true });
     return rows;
   }
 
   private async foldLatest(account: PublicAccount) {
-    const campaign = (await this.campaigns.latestBulk()).get(account.id);
-    if (!campaign) return;
+    const [latest, ranges] = await Promise.all([this.campaigns.latestBulk(), this.campaigns.latestRanges()]);
+    const campaign = latest.get(account.id);
+    const runs = runsFor(account.id, campaign, ranges);
+    if (runs.length === 0) return;
     const own = await this.contacts.listsForAccount(account.id);
     const settings = await this.settings.findOne({ _id: account.id });
-    await this.lastSentRows(account.id, own, settings, campaign, Date.now());
+    await this.lastSentRows(account.id, own, settings, runs, campaign, Date.now());
   }
 
   /** Fields for a settings record created by the first fold, before any settings were saved. */
@@ -239,6 +247,11 @@ export class BulkSendService {
 }
 
 /** How far a bulk send got without a gap, judged by what each lead has actually received. */
+/** Every run that could have moved one of a sender's Last Sent Rows, newest bulk send first. */
+function runsFor(accountId: string, bulk: BulkCampaign | undefined, ranges: BulkCampaign[]): BulkCampaign[] {
+  return [...(bulk ? [bulk] : []), ...ranges.filter((run) => run.accountId === accountId)];
+}
+
 function runReached(campaign: BulkCampaign, progress: Map<string, LeadProgress>): { key: string; row: number } | null {
   const target: BulkTarget = { listId: campaign.listId, step: campaign.step, fromRow: campaign.fromRow ?? 1, toRow: campaign.toRow ?? 1 };
   const row = contiguousDoneRow(target.fromRow, Math.min(campaign.processedThrough, target.toRow), (r) =>

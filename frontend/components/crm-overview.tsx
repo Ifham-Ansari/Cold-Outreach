@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { BarChart3, Clock3, FileUp, Mail, Reply, Send, Trophy, Users, XCircle } from "lucide-react";
+import { BarChart3, Clock3, FileUp, Mail, Reply, Send, ThumbsDown, Trophy, Users, XCircle } from "lucide-react";
 import { api, CAMPAIGN_STEPS, errorText, type CampaignSummary, type LeadStats, type ListSummary } from "@/lib/api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { stepLabel } from "@/lib/sequence";
@@ -172,14 +172,15 @@ function LeadResults({ stats, loading }: { stats: LeadStats | null; loading: boo
     <>
       <section className="space-y-3">
         <SectionHeading title="Replies & results" description="How the leads that were emailed have responded so far." />
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {loading ? (
-            <SkeletonStats count={3} />
+            <SkeletonStats count={4} />
           ) : (
             <>
               <StatCard icon={<Reply />} tone="indigo" label="Replied" value={value(stats?.totals.replied)} detail={detail(stats?.totals.replied)} />
               <StatCard icon={<Trophy />} tone="emerald" label="Won" value={value(stats?.totals.won)} detail={detail(stats?.totals.won)} />
               <StatCard icon={<XCircle />} tone="rose" label="Lost" value={value(stats?.totals.lost)} detail={detail(stats?.totals.lost)} />
+              <StatCard icon={<ThumbsDown />} tone="neutral" label="Not interested" value={value(stats?.totals.notInterested)} detail={detail(stats?.totals.notInterested)} />
             </>
           )}
         </div>

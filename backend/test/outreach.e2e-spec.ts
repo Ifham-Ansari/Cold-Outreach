@@ -804,6 +804,24 @@ describe('bulk send control center', () => {
     expect((await run(scheduled.id)).campaign.status).toBe('cancelled');
   });
 
+  it('moves the Last Sent Row when the sender sends a range from the Campaigns page', async () => {
+    const own = (await upload('John Campaigns.xlsx', leads('JC', 4))).id;
+    await post(`/contacts/${own}/sender`, { accountId: john });
+    expect(await lastSent(john, own, 'initial')).toBe(0);
+
+    outbox.length = 0;
+    const started = await post('/campaigns', { accountId: john, listId: own, fromRow: 1, toRow: 3, skipAlreadySent: true, ...content('range') });
+    expect(started.bulk).toBeUndefined();
+    expect(await runToEnd(started.id)).toMatchObject({ status: 'completed', sent: 3 });
+    expect(outbox.map((m) => m.to)).toEqual(['jc1@leads.com', 'jc2@leads.com', 'jc3@leads.com']);
+
+    // Both pages send the same rows of the same file, so the next bulk send starts after them.
+    expect(await lastSent(john, own, 'initial')).toBe(3);
+    expect((await get(`/bulk-send/${john}/preview?listId=${own}&step=initial&fromRow=1&toRow=4`)).skipped).toEqual([
+      { reason: 'Initial email was already sent', count: 3 },
+    ]);
+  });
+
   it('keeps settings, statuses and Last Sent Rows after a restart', async () => {
     await app.close();
     await closeDatabase();
@@ -1315,7 +1333,14 @@ describe('leads page: every lead, with Replied and Outcome columns', () => {
     expect(range.status).toBe(400);
     const stats = await get(`/contacts/${hanaFile}/range?from=1&to=3&skipAlreadySent=false`);
     expect(stats).toMatchObject({ outOfCampaign: 2 });
-    expect((await leads(`&listId=${hanaFile}`)).counts).toEqual({ all: 3, none: 1, conversation: 0, won: 1, lost: 1, out_of_campaign: 0 });
+    expect((await leads(`&listId=${hanaFile}`)).counts).toEqual({ all: 3, none: 1, conversation: 0, won: 1, lost: 1, not_interested: 0, out_of_campaign: 0 });
+
+    // Not interested takes the lead out in the same way.
+    expect(await setOutcome(hanaFile, 2, 'not_interested')).toEqual({ outcome: 'not_interested', status: 'sent' });
+    expect(await eligible('followup_1')).toEqual([]);
+    expect(await get(`/contacts/${hanaFile}/range?from=1&to=3&skipAlreadySent=false`)).toMatchObject({ outOfCampaign: 3 });
+    expect((await leads(`&listId=${hanaFile}`)).counts).toMatchObject({ not_interested: 1, none: 0 });
+    expect(await setOutcome(hanaFile, 2, null)).toEqual({ outcome: null, status: 'sent' });
 
     // Cleared, they are back in the campaign.
     expect(await setOutcome(hanaFile, 1, null)).toEqual({ outcome: null, status: 'sent' });
@@ -1340,7 +1365,9 @@ describe('leads page: every lead, with Replied and Outcome columns', () => {
     // A write from outside the app reaches it through the change stream.
     await vi.waitFor(async () => expect(await lead(hanaFile, 3)).toMatchObject({ replied: true, outcome: null }));
 
-    expect((await setOutcome(hanaFile, 1, 'replied', 400)).message).toEqual(['Outcome must be one of: conversation, won, lost, out_of_campaign.']);
+    expect((await setOutcome(hanaFile, 1, 'replied', 400)).message).toEqual([
+      'Outcome must be one of: conversation, won, lost, not_interested, out_of_campaign.',
+    ]);
     expect((await call(hanaFile, 1, 'replied', { replied: 'yes' }, 400)).message).toEqual(['Replied must be true or false.']);
     await setOutcome(ivyFile, 1, 'won', 404);
     await setReplied(ivyFile, 1, true, 404);
@@ -1516,6 +1543,7 @@ describe('analytics page', () => {
       conversation: 1,
       won: 1,
       lost: 2,
+      notInterested: 0,
       outOfCampaign: 0,
       unsubscribed: 0,
       invalid: 1,
@@ -1533,11 +1561,14 @@ describe('analytics page', () => {
     expect(after.bySender.find((s: { senderId: string }) => s.senderId === accountId)).toEqual({ senderId: accountId, files: 1, ...expected });
 
     const delta = (key: string) => after.afterReply[key] - before.afterReply[key];
-    expect(['replied', 'won', 'conversation', 'lost', 'outOfCampaign', 'noOutcome', 'outcomeWithoutReply'].map((key) => [key, delta(key)])).toEqual([
+    expect(
+      ['replied', 'won', 'conversation', 'lost', 'notInterested', 'outOfCampaign', 'noOutcome', 'outcomeWithoutReply'].map((key) => [key, delta(key)]),
+    ).toEqual([
       ['replied', 4],
       ['won', 1],
       ['conversation', 1],
       ['lost', 1],
+      ['notInterested', 0],
       ['outOfCampaign', 0],
       ['noOutcome', 1],
       ['outcomeWithoutReply', 1],

@@ -63,14 +63,16 @@ export function BulkSendPage({ onOpenAccount, onImport, onAddSender }: { onOpenA
   );
   useEffect(() => refresh(), [refresh]);
 
-  // The backend pushes every campaign change (see lib/live). The page reloads for progress of a bulk send,
-  // and for any campaign starting or ending, since a bulk send waits while its sender sends something else.
+  // The backend pushes every campaign change (see lib/live). The page reloads for progress of any send
+  // through a row range, which moves that file's Last Sent Row whether it was started here or on the
+  // Campaigns page, and for any campaign starting or ending, since a bulk send waits while its sender
+  // sends something else.
   useEffect(() => {
     const seen = new Map<string, CampaignStatus>();
     return onCampaignUpdate((campaign) => {
       const changed = seen.get(campaign.id) !== campaign.status;
       seen.set(campaign.id, campaign.status);
-      if (campaign.bulk || changed) refresh();
+      if (campaign.fromRow !== null || changed) refresh();
     });
   }, [refresh]);
   useEffect(() => onReconnect(refresh), [refresh]);

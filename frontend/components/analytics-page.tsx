@@ -26,9 +26,13 @@ const REPLY_OUTCOMES = [
   { key: "won", label: "Won", color: "#2a78d6" },
   { key: "conversation", label: "Conversation", color: "#eb6834" },
   { key: "lost", label: "Lost", color: "#1baf7a" },
+  { key: "notInterested", label: "Not interested", color: "#6a4c93" },
   { key: "outOfCampaign", label: "Out from campaign", color: "#eda100" },
   { key: "noOutcome", label: "No outcome yet", color: "#d4d4d8" },
 ] as const;
+
+/** Outcomes only shown in the split once they are actually used. */
+const OPTIONAL_OUTCOMES: string[] = ["notInterested", "outOfCampaign"];
 
 /** Every table on this page shares one header style. */
 const tableHead = "text-xs font-medium tracking-wide text-zinc-500 uppercase";
@@ -180,7 +184,7 @@ function Overview({ totals: t }: { totals: AnalyticsCounts }) {
         <Stat label="Won" value={t.won} percent={pct(t.won, t.emailed)} basis="of emailed leads" />
         <Stat label="Conversation" value={t.conversation} percent={pct(t.conversation, t.emailed)} basis="of emailed leads" />
         <Stat label="Lost" value={t.lost} percent={pct(t.lost, t.emailed)} basis="of emailed leads" />
-        <Stat label="Unsubscribed" value={t.unsubscribed} percent={pct(t.unsubscribed, t.emailed)} basis="of emailed leads" />
+        <Stat label="Not interested" value={t.notInterested} percent={pct(t.notInterested, t.emailed)} basis="of emailed leads" />
         <Stat label="Out from campaign" value={t.outOfCampaign} percent={pct(t.outOfCampaign, t.leads)} basis="of leads" />
       </div>
     </section>
@@ -190,7 +194,7 @@ function Overview({ totals: t }: { totals: AnalyticsCounts }) {
 /** How many leads replied, then what happened to them: won, in conversation, lost. */
 function AfterReply({ data, onNavigate }: { data: LeadAnalytics; onNavigate: (view: "leads") => void }) {
   const r = data.afterReply;
-  const parts = REPLY_OUTCOMES.filter((o) => o.key !== "outOfCampaign" || r.outOfCampaign > 0).map((o) => ({ ...o, value: r[o.key] }));
+  const parts = REPLY_OUTCOMES.map((o) => ({ ...o, value: r[o.key] })).filter((o) => !OPTIONAL_OUTCOMES.includes(o.key) || o.value > 0);
   const shown = parts.filter((p) => p.value > 0);
   return (
     <Card
@@ -387,7 +391,7 @@ function BreakdownTable({
   return (
     <Card title={title} subtitle={subtitle} bodyClassName="px-4 py-2">
       <div className="overflow-auto">
-        <table className="w-full min-w-200 text-left text-sm">
+        <table className="w-full min-w-230 text-left text-sm">
           <thead className={tableHead}>
             <tr className="border-b border-zinc-100">
               <th className="px-2 py-2.5 font-medium">{firstColumn}</th>
@@ -398,6 +402,7 @@ function BreakdownTable({
               <th className="px-2 py-2.5 text-right font-medium">Won</th>
               <th className="px-2 py-2.5 text-right font-medium">Conversation</th>
               <th className="px-2 py-2.5 text-right font-medium">Lost</th>
+              <th className="px-2 py-2.5 text-right font-medium">Not interested</th>
               <th className="px-2 py-2.5 text-right font-medium">Failed</th>
             </tr>
           </thead>
@@ -419,6 +424,7 @@ function BreakdownTable({
                 <Cell value={c.won} of={c.emailed} />
                 <Cell value={c.conversation} of={c.emailed} />
                 <Cell value={c.lost} of={c.emailed} />
+                <Cell value={c.notInterested} of={c.emailed} />
                 <Cell value={c.failed} />
               </tr>
             ))}

@@ -7,8 +7,13 @@ export type FollowupStep = Exclude<CampaignStep, 'initial'>;
 export const FOLLOWUP_STEPS = CAMPAIGN_STEPS.slice(1) as FollowupStep[];
 
 /** Outcomes set on the Leads page that take a lead out of the campaign: it gets no emails at all. */
-export const OUT_OF_CAMPAIGN_OUTCOMES = ['won', 'lost', 'out_of_campaign'];
-const OUT_OF_CAMPAIGN_LABELS: Record<string, string> = { won: 'Won', lost: 'Lost', out_of_campaign: 'Out from campaign' };
+export const OUT_OF_CAMPAIGN_OUTCOMES = ['won', 'lost', 'not_interested', 'out_of_campaign'];
+const OUT_OF_CAMPAIGN_LABELS: Record<string, string> = {
+  won: 'Won',
+  lost: 'Lost',
+  not_interested: 'Not interested',
+  out_of_campaign: 'Out from campaign',
+};
 
 export function isOutOfCampaign(row: { outcome?: string | null }): boolean {
   return OUT_OF_CAMPAIGN_OUTCOMES.includes(row.outcome ?? '');

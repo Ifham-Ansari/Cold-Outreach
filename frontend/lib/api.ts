@@ -69,11 +69,11 @@ export interface ContactRow {
 }
 
 /**
- * How a lead turned out, set on the Leads page. Won, lost and out of campaign
- * take the lead out of the campaign (no emails at all); a conversation also marks
- * the lead replied. Replied is its own column there.
+ * How a lead turned out, set on the Leads page. Won, lost, not interested and out
+ * of campaign take the lead out of the campaign (no emails at all); a conversation
+ * also marks the lead replied. Replied is its own column there.
  */
-export const LEAD_OUTCOMES = ["conversation", "won", "lost", "out_of_campaign"] as const;
+export const LEAD_OUTCOMES = ["conversation", "won", "lost", "not_interested", "out_of_campaign"] as const;
 export type LeadOutcome = (typeof LEAD_OUTCOMES)[number];
 
 /** One lead on the Leads page, with the file and sender it belongs to. */
@@ -117,6 +117,7 @@ export interface LeadStats {
     conversation: number;
     won: number;
     lost: number;
+    notInterested: number;
     outOfCampaign: number;
     unsubscribed: number;
   };
@@ -135,6 +136,7 @@ export interface AnalyticsCounts {
   conversation: number;
   won: number;
   lost: number;
+  notInterested: number;
   outOfCampaign: number;
   unsubscribed: number;
   /** Leads without a valid email address. */
@@ -156,6 +158,7 @@ export interface LeadAnalytics {
     won: number;
     conversation: number;
     lost: number;
+    notInterested: number;
     outOfCampaign: number;
     noOutcome: number;
     /** Leads with an outcome that aren't marked replied, so aren't counted in the split. */

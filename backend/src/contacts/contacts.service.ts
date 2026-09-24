@@ -54,14 +54,14 @@ export interface ContactRow {
    */
   deleted?: boolean;
   /**
-   * Set on the Leads page. Won, lost and out of campaign take the lead out of the
-   * campaign (no emails at all); a conversation also marks the lead replied.
+   * Set on the Leads page. Won, lost, not interested and out of campaign take the
+   * lead out of the campaign (no emails at all); a conversation also marks the lead replied.
    */
   outcome?: LeadOutcome | null;
 }
 
 /** How a lead turned out, set on the Leads page. Replied is its own column there: the `replied` row status. */
-export const LEAD_OUTCOMES = ['conversation', 'won', 'lost', 'out_of_campaign'] as const;
+export const LEAD_OUTCOMES = ['conversation', 'won', 'lost', 'not_interested', 'out_of_campaign'] as const;
 export type LeadOutcome = (typeof LEAD_OUTCOMES)[number];
 
 /** One lead on the Leads page, with the file and sender it belongs to. */
@@ -94,6 +94,7 @@ export interface LeadStats {
     conversation: number;
     won: number;
     lost: number;
+    notInterested: number;
     outOfCampaign: number;
     unsubscribed: number;
   };
@@ -113,6 +114,7 @@ export interface AnalyticsCounts {
   conversation: number;
   won: number;
   lost: number;
+  notInterested: number;
   outOfCampaign: number;
   unsubscribed: number;
   /** Leads without a valid email address. */
@@ -135,9 +137,10 @@ export interface LeadAnalytics {
     won: number;
     conversation: number;
     lost: number;
+    notInterested: number;
     outOfCampaign: number;
     noOutcome: number;
-    /** Leads with an outcome (won, lost, conversation) that aren't marked replied, so aren't counted here. */
+    /** Leads with an outcome (won, lost, conversation, not interested) that aren't marked replied, so aren't counted here. */
     outcomeWithoutReply: number;
   };
   /** Replied leads by the last email they had been sent; `none` for leads marked replied before any email. */
@@ -401,7 +404,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
     const byReplied = (lead: LeadListRow) => !filter.replied || lead.replied === (filter.replied === 'yes');
     // Each count leaves out its own filter, so the options show how many each would give.
     const withReplied = found.filter(byReplied);
-    const counts = { all: withReplied.length, none: 0, conversation: 0, won: 0, lost: 0, out_of_campaign: 0 };
+    const counts = { all: withReplied.length, none: 0, conversation: 0, won: 0, lost: 0, not_interested: 0, out_of_campaign: 0 };
     for (const lead of withReplied) counts[lead.outcome ?? 'none']++;
     const repliedCounts = { yes: 0, no: 0 };
     for (const lead of found.filter(byOutcome)) repliedCounts[lead.replied ? 'yes' : 'no']++;
@@ -429,7 +432,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
       initial: 0,
       followups: 0,
     }));
-    const totals = { leads: 0, emailed: 0, replied: 0, conversation: 0, won: 0, lost: 0, outOfCampaign: 0, unsubscribed: 0 };
+    const totals = { leads: 0, emailed: 0, replied: 0, conversation: 0, won: 0, lost: 0, notInterested: 0, outOfCampaign: 0, unsubscribed: 0 };
     const sentPerStep = Object.fromEntries(CAMPAIGN_STEPS.map((step) => [step, 0])) as Record<CampaignStep, number>;
 
     for (const list of lists) {
@@ -441,6 +444,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
         if (row.outcome === 'conversation') totals.conversation++;
         if (row.outcome === 'won') totals.won++;
         if (row.outcome === 'lost') totals.lost++;
+        if (row.outcome === 'not_interested') totals.notInterested++;
         if (row.outcome === 'out_of_campaign') totals.outOfCampaign++;
         const history = stepHistory(row);
         for (const step of CAMPAIGN_STEPS) {
@@ -480,6 +484,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
       conversation: 0,
       won: 0,
       lost: 0,
+      notInterested: 0,
       outOfCampaign: 0,
       unsubscribed: 0,
       invalid: 0,
@@ -489,7 +494,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
     });
     const totals = empty();
     const steps = Object.fromEntries(CAMPAIGN_STEPS.map((step) => [step, { sent: 0, failed: 0 }])) as Record<CampaignStep, { sent: number; failed: number }>;
-    const afterReply = { replied: 0, won: 0, conversation: 0, lost: 0, outOfCampaign: 0, noOutcome: 0, outcomeWithoutReply: 0 };
+    const afterReply = { replied: 0, won: 0, conversation: 0, lost: 0, notInterested: 0, outOfCampaign: 0, noOutcome: 0, outcomeWithoutReply: 0 };
     const repliesByLastStep = new Map<CampaignStep | 'none', number>([['none', 0], ...CAMPAIGN_STEPS.map((step) => [step, 0] as const)]);
     const senders = new Map<string | null, { senderId: string | null; files: number } & AnalyticsCounts>();
     const byFile: LeadAnalytics['byFile'] = [];
@@ -515,6 +520,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
           if (row.outcome === 'conversation') group.conversation++;
           if (row.outcome === 'won') group.won++;
           if (row.outcome === 'lost') group.lost++;
+          if (row.outcome === 'not_interested') group.notInterested++;
           if (row.outcome === 'out_of_campaign') group.outOfCampaign++;
         }
         for (const step of CAMPAIGN_STEPS) {
@@ -540,11 +546,12 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
           if (row.outcome === 'won') afterReply.won++;
           else if (row.outcome === 'conversation') afterReply.conversation++;
           else if (row.outcome === 'lost') afterReply.lost++;
+          else if (row.outcome === 'not_interested') afterReply.notInterested++;
           else if (row.outcome === 'out_of_campaign') afterReply.outOfCampaign++;
           else afterReply.noOutcome++;
           const key = lastStep ?? 'none';
           repliesByLastStep.set(key, repliesByLastStep.get(key)! + 1);
-        } else if (row.outcome === 'won' || row.outcome === 'lost' || row.outcome === 'conversation') {
+        } else if (row.outcome === 'won' || row.outcome === 'lost' || row.outcome === 'conversation' || row.outcome === 'not_interested') {
           afterReply.outcomeWithoutReply++;
         }
       }
@@ -580,8 +587,8 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
   }
 
   /**
-   * Sets how a lead turned out. Won, lost and out of campaign take the lead out
-   * of the campaign: it gets no emails at all until the outcome is cleared. A
+   * Sets how a lead turned out. Won, lost, not interested and out of campaign take
+   * the lead out of the campaign: it gets no emails at all until the outcome is cleared. A
    * conversation means the lead replied, so it is marked replied too (clearing
    * the outcome leaves that as it is).
    */

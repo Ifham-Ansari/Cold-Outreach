@@ -636,6 +636,26 @@ export class CampaignsService {
   }
 
   /** The newest bulk send of each sender, keyed by sender. */
+  /**
+   * The newest campaign of each sender per lead file and step that sent a range
+   * of rows: from the Bulk Send page or from the Campaigns page. Both move that
+   * file's Last Sent Row. Campaigns for leads picked on a sender's page have no
+   * range, so they are left out.
+   */
+  async latestRanges(): Promise<BulkCampaign[]> {
+    const docs = await this.campaigns
+      .aggregate<Doc<StoredCampaign>>([
+        { $match: { fromRow: { $ne: null }, toRow: { $ne: null } } },
+        { $sort: { createdAt: -1 } },
+        { $project: { queue: 0, log: 0, subject: 0, body: 0, consecutiveFailures: 0, leaseUntil: 0, inFlight: 0 } },
+        { $group: { _id: { accountId: '$accountId', listId: '$listId', step: '$step' }, doc: { $first: '$$ROOT' } } },
+        { $replaceRoot: { newRoot: '$doc' } },
+      ])
+      .toArray();
+    // Both pages queue one entry per row of the range, in order.
+    return docs.map(({ position, ...doc }) => ({ ...toCampaign(doc), processedThrough: (doc.fromRow ?? 1) - 1 + position }));
+  }
+
   async latestBulk(): Promise<Map<string, BulkCampaign>> {
     const docs = await this.campaigns
       .aggregate<Doc<StoredCampaign>>([
