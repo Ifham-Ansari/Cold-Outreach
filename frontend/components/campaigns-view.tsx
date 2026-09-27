@@ -112,6 +112,7 @@ export function CampaignsView({
         rowsVersion={rowsVersion}
         onRowsChanged={onRowsChanged}
         numbered={mode === "campaigns"}
+        history={mode === "history"}
       />
     </div>
   );

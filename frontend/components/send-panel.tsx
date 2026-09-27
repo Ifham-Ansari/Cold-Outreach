@@ -39,6 +39,7 @@ export function SendPanel({
   rowsVersion,
   onRowsChanged,
   numbered = true,
+  history = false,
 }: {
   account: Account | null;
   list: ListSummary | null;
@@ -53,6 +54,8 @@ export function SendPanel({
   onRowsChanged: () => void;
   /** The Campaigns page shows this as step 3 of the flow; the History page shows it on its own. */
   numbered?: boolean;
+  /** History separates the current send from the most recently completed campaigns. */
+  history?: boolean;
 }) {
   const { confirm, toast } = useNotifications();
   const [stats, setStats] = useState<{ key: string; value: RangeCheck | null; error: string | null } | null>(null);
@@ -133,6 +136,8 @@ export function SendPanel({
   const attachment = draft.attachmentChoice === "none" ? null : draft.attachment;
   const busySender = account && campaigns.find((c) => c.status === "running" && c.accountId === account.id);
   const toSend = currentStats?.value?.toSend ?? null;
+  const runningCampaigns = campaigns.filter((campaign) => campaign.status === "running");
+  const recentCompleted = campaigns.filter((campaign) => campaign.status === "completed").slice(0, 15);
 
   const blocker = !account
     ? "Choose a sender at the top of the Campaigns page."
@@ -191,7 +196,7 @@ export function SendPanel({
     }
   }
 
-  async function cancel(campaign: Campaign) {
+  async function cancel(campaign: Pick<Campaign, "id">) {
     if (!(await confirm({ title: "Stop campaign?", description: "Emails already sent cannot be unsent.", confirmLabel: "Stop campaign", tone: "danger" }))) return;
     try {
       await api.campaigns.cancel(campaign.id);
@@ -293,20 +298,37 @@ export function SendPanel({
         {blocker && <span className="text-sm text-zinc-500">{blocker}</span>}
       </div>
 
-      {active && <CampaignProgress campaign={active} onCancel={() => cancel(active)} />}
-
-      {campaigns.length > 0 && (
+      {history && runningCampaigns.length > 0 && (
         <div>
-          <h3 className="mb-2 text-sm font-semibold tracking-tight text-zinc-900">Recent campaigns</h3>
+          <h3 className="mb-2 text-sm font-semibold tracking-tight text-zinc-900">Current sending campaigns</h3>
+          <div className="space-y-3">
+            {runningCampaigns.map((campaign) => (
+              <CampaignProgress key={campaign.id} campaign={campaign} onCancel={() => cancel(campaign)} />
+            ))}
+          </div>
+        </div>
+      )}
+
+      {!history && active && (
+        <div>
+          <CampaignProgress campaign={active} onCancel={() => cancel(active)} />
+        </div>
+      )}
+
+      {(history ? recentCompleted : campaigns).length > 0 && (
+        <div>
+          <h3 className="mb-2 text-sm font-semibold tracking-tight text-zinc-900">{history ? "Recent completed campaigns" : "Recent campaigns"}</h3>
           <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200">
-            {campaigns.slice(0, 8).map((c) => (
+            {(history ? recentCompleted : campaigns.slice(0, 8)).map((c) => (
               <li key={c.id}>
                 <button
                   type="button"
-                  onClick={() => setActiveId(c.id)}
+                  onClick={() => !history && setActiveId(c.id)}
+                  disabled={history}
                   className={cx(
-                    "flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-2.5 text-left text-sm transition-colors duration-150 hover:bg-zinc-50/70",
-                    c.id === activeId && "bg-indigo-50/60 hover:bg-indigo-50",
+                    "flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-2.5 text-left text-sm transition-colors duration-150",
+                    !history && "hover:bg-zinc-50/70",
+                    !history && c.id === activeId && "bg-indigo-50/60 hover:bg-indigo-50",
                   )}
                 >
                   <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}</Badge>
@@ -348,7 +370,7 @@ function Missing() {
   return <span className="text-zinc-400">—</span>;
 }
 
-export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; onCancel: () => void }) {
+export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign | CampaignSummary; onCancel: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   const running = campaign.status === "running";
 
@@ -360,7 +382,7 @@ export function CampaignProgress({ campaign, onCancel }: { campaign: Campaign; o
 
   const processed = campaign.sent + campaign.failed + campaign.skipped;
   const secondsToNext = campaign.nextSendAt ? Math.max(0, Math.ceil((Date.parse(campaign.nextSendAt) - now) / 1000)) : null;
-  const log = [...(campaign.log ?? [])].reverse();
+  const log = "log" in campaign ? [...(campaign.log ?? [])].reverse() : [];
 
   return (
     <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 shadow-xs">
