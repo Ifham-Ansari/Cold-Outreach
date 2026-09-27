@@ -7,10 +7,13 @@ import { formatCountdown, formatDateTime, formatNumber, senderLabel } from "@/li
 import { useServerNow } from "@/lib/sequence";
 import { Alert, Badge, Button, Card, cx, EmptyState, PageHeader, SenderName, Skeleton, SkeletonRows, surface } from "./ui";
 
+const UPCOMING_PAGE_SIZE = 25;
+
 /** Follow-ups that are ready to send, and the ones coming up, across every outreach email. */
 export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountId: string, review?: CampaignStep) => void }) {
   const [data, setData] = useState<OutreachIndex | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [upcomingPage, setUpcomingPage] = useState(1);
   const [now, syncClock] = useServerNow();
 
   useEffect(() => {
@@ -30,6 +33,11 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
   const upcoming = followups
     .filter(({ step }) => step.waiting > 0 && step.nextDueAt)
     .sort((a, b) => a.step.nextDueAt!.localeCompare(b.step.nextDueAt!));
+  const upcomingTotalPages = Math.max(1, Math.ceil(upcoming.length / UPCOMING_PAGE_SIZE));
+  const currentUpcomingPage = Math.min(upcomingPage, upcomingTotalPages);
+  const upcomingFrom = upcoming.length ? (currentUpcomingPage - 1) * UPCOMING_PAGE_SIZE + 1 : 0;
+  const upcomingTo = Math.min(currentUpcomingPage * UPCOMING_PAGE_SIZE, upcoming.length);
+  const visibleUpcoming = upcoming.slice(upcomingFrom - 1, upcomingTo);
 
   return (
     <div className="animate-fade-up space-y-6">
@@ -95,7 +103,7 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
             </thead>
             <tbody className="divide-y divide-zinc-100">
               {!data && !error && <SkeletonRows rows={4} columns={5} />}
-              {upcoming.map(({ account, step }) => (
+              {visibleUpcoming.map(({ account, step }) => (
                 <tr key={`${account.id}-${step.step}`} className="transition-colors duration-150 hover:bg-zinc-50/70">
                   <td className="px-5 py-3">
                     <SenderName account={account} />
@@ -128,6 +136,33 @@ export function NotificationsPanel({ onOpenAccount }: { onOpenAccount: (accountI
             </tbody>
           </table>
         </div>
+        {data && upcoming.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 px-5 py-3 text-sm text-zinc-600">
+            <span>
+              Showing {formatNumber(upcomingFrom)}–{formatNumber(upcomingTo)} of {formatNumber(upcoming.length)} follow-ups
+            </span>
+            <div className="flex items-center gap-2">
+              <Button size="sm" disabled={currentUpcomingPage <= 1} onClick={() => setUpcomingPage(currentUpcomingPage - 1)}>
+                ← Prev
+              </Button>
+              <select
+                value={currentUpcomingPage}
+                onChange={(event) => setUpcomingPage(Number(event.target.value))}
+                className="select-field rounded-lg border border-zinc-200 bg-white py-1.5 pr-6 pl-2 text-xs font-medium text-zinc-700 shadow-xs"
+                aria-label="Coming up page"
+              >
+                {Array.from({ length: upcomingTotalPages }, (_, index) => (
+                  <option key={index + 1} value={index + 1}>
+                    Page {index + 1} of {upcomingTotalPages}
+                  </option>
+                ))}
+              </select>
+              <Button size="sm" disabled={currentUpcomingPage >= upcomingTotalPages} onClick={() => setUpcomingPage(currentUpcomingPage + 1)}>
+                Next →
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
     </div>
   );
