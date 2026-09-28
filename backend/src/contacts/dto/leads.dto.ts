@@ -1,6 +1,6 @@
 import { Type } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { LEAD_OUTCOMES, LEAD_STAGES, type LeadOutcome, type LeadStage } from '../contacts.service.js';
+import { LEAD_FILTER_STAGES, LEAD_OUTCOMES, type LeadFilterStage, type LeadOutcome } from '../contacts.service.js';
 
 /** Search and filters for the Leads page. */
 export class LeadsQueryDto {
@@ -30,8 +30,8 @@ export class LeadsQueryDto {
   replied?: 'yes' | 'no';
 
   @IsOptional()
-  @IsIn(LEAD_STAGES)
-  stage?: LeadStage;
+  @IsIn(LEAD_FILTER_STAGES)
+  stage?: LeadFilterStage;
 
   /** A sender id, or `none` for files without a sender. */
   @IsOptional()

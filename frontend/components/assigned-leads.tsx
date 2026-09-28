@@ -131,6 +131,7 @@ function FileLeads({
   onChanged: () => void;
 }) {
   const [page, setPage] = useState(1);
+  const [state, setState] = useState<"failed" | null>(null);
   const [data, setData] = useState<OutreachFilePage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -139,7 +140,7 @@ function FileLeads({
   useEffect(() => {
     let cancelled = false;
     api.outreach
-      .file(accountId, file.id, page, PAGE_SIZE)
+      .file(accountId, file.id, page, PAGE_SIZE, state ?? undefined)
       .then((next) => {
         if (cancelled) return;
         setData(next);
@@ -149,7 +150,7 @@ function FileLeads({
     return () => {
       cancelled = true;
     };
-  }, [accountId, file.id, page, version]);
+  }, [accountId, file.id, page, state, version]);
 
   async function setFollowups(row: number, value: string) {
     try {
@@ -186,6 +187,23 @@ function FileLeads({
           <Alert tone="danger">{error}</Alert>
         </div>
       )}
+      <div className="flex items-center gap-2 border-b border-zinc-100 px-5 py-3">
+        <label htmlFor="assigned-leads-state" className="text-sm text-zinc-600">
+          Show
+        </label>
+        <select
+          id="assigned-leads-state"
+          value={state ?? ""}
+          onChange={(event) => {
+            setState(event.target.value === "failed" ? "failed" : null);
+            setPage(1);
+          }}
+          className={cx(selectClass, "py-1.5 text-sm")}
+        >
+          <option value="">All leads</option>
+          <option value="failed">Failed leads</option>
+        </select>
+      </div>
       <div className="relative max-h-160 overflow-auto">
         {loading && (
           <div className="absolute inset-0 z-20 flex items-start justify-center bg-white/65 pt-16 backdrop-blur-[1px]">
@@ -258,7 +276,7 @@ function FileLeads({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 px-5 py-3 text-sm text-zinc-600">
         <span>
-          Rows {formatNumber((page - 1) * PAGE_SIZE + 1)}–{formatNumber(Math.min(page * PAGE_SIZE, summary.total))} of {formatNumber(summary.total)} · Replied and unsubscribed leads get no more emails.
+          Showing {formatNumber(data?.matching ? (page - 1) * PAGE_SIZE + 1 : 0)}–{formatNumber(Math.min(page * PAGE_SIZE, data?.matching ?? 0))} of {formatNumber(data?.matching ?? 0)} {state ? "failed leads" : "leads"} · Replied and unsubscribed leads get no more emails.
         </span>
         <div className="flex items-center gap-2">
           <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>

@@ -6,13 +6,13 @@ import {
   api,
   errorText,
   LEAD_OUTCOMES,
-  LEAD_STAGES,
+  LEAD_FILTER_STAGES,
   type Account,
   type LeadListRow,
   type LeadOutcome,
   type LeadsFilter,
   type LeadsPage as LeadsResult,
-  type LeadStage,
+  type LeadFilterStage,
   type ListSummary,
 } from "@/lib/api";
 import { formatDateTime, formatNumber, senderLabel } from "@/lib/format";
@@ -55,7 +55,7 @@ export function LeadsPage({ onImport }: { onImport: () => void }) {
   const [searchQuery, setSearchQuery] = useState("");
   const [outcome, setOutcome] = useState<OutcomeFilter>(null);
   const [replied, setReplied] = useState<"" | "yes" | "no">("");
-  const [stage, setStage] = useState<LeadStage | null>(null);
+  const [stage, setStage] = useState<LeadFilterStage | null>(null);
   /** A sender id, `none` for files without one, or empty for every sender. */
   const [senderId, setSenderId] = useState("");
   const [listId, setListId] = useState("");
@@ -245,9 +245,9 @@ export function LeadsPage({ onImport }: { onImport: () => void }) {
             <option value="yes">Replied{data ? ` (${formatNumber(data.repliedCounts.yes)})` : ""}</option>
             <option value="no">Not replied{data ? ` (${formatNumber(data.repliedCounts.no)})` : ""}</option>
           </select>
-          <select value={stage ?? ""} onChange={(e) => filterBy(() => setStage((e.target.value || null) as LeadStage | null))} className={selectClass} aria-label="Filter by sequence status">
+          <select value={stage ?? ""} onChange={(e) => filterBy(() => setStage((e.target.value || null) as LeadFilterStage | null))} className={selectClass} aria-label="Filter by sequence status">
             <option value="">Any status</option>
-            {LEAD_STAGES.map((value) => (
+            {LEAD_FILTER_STAGES.map((value) => (
               <option key={value} value={value}>
                 {STAGE_LABELS[value]}
               </option>

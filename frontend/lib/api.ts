@@ -177,7 +177,7 @@ export interface LeadsFilter {
   /** An outcome, or `none` for leads without one. */
   outcome?: LeadOutcome | "none";
   replied?: "yes" | "no";
-  stage?: LeadStage;
+  stage?: LeadFilterStage;
   /** A sender id, or `none` for files without a sender. */
   senderId?: string;
   listId?: string;
@@ -186,6 +186,9 @@ export interface LeadsFilter {
 /** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
 export const LEAD_STAGES = ["not_sent", "sent", "followup_1", "followup_2", "followup_3", "followup_4", "followup_5"] as const;
 export type LeadStage = (typeof LEAD_STAGES)[number];
+/** Sequence stages plus delivery failures that can be retried. */
+export const LEAD_FILTER_STAGES = [...LEAD_STAGES, "failed"] as const;
+export type LeadFilterStage = (typeof LEAD_FILTER_STAGES)[number];
 
 export interface ListSummary {
   id: string;
@@ -306,6 +309,8 @@ export interface OutreachFilePage {
   page: number;
   pageSize: number;
   totalPages: number;
+  /** Leads matching the selected campaign-state filter. */
+  matching: number;
   rows: (ContactRow & { progress: LeadProgress })[];
 }
 
@@ -317,7 +322,7 @@ export interface ContactsPage {
   /** Leads matching the search and status. */
   matching: number;
   /** Leads matching the search, in total and at each status. */
-  counts: Record<LeadStage | "all", number>;
+  counts: Record<LeadFilterStage | "all", number>;
   rows: ContactRow[];
 }
 
@@ -741,8 +746,13 @@ export const api = {
     account: (accountId: string) => request<AccountOutreach>(`/outreach/${accountId}`),
     eligible: (accountId: string, step: CampaignStep) =>
       request<{ now: string; step: CampaignStep; leads: EligibleLead[] }>(`/outreach/${accountId}/eligible?step=${step}`),
-    file: (accountId: string, listId: string, page: number, pageSize = 100) =>
-      request<OutreachFilePage>(`/outreach/${accountId}/files/${listId}?page=${page}&pageSize=${pageSize}`),
+    failed: (accountId: string, step: CampaignStep) =>
+      request<{ now: string; step: CampaignStep; leads: EligibleLead[] }>(`/outreach/${accountId}/failed?step=${step}`),
+    file: (accountId: string, listId: string, page: number, pageSize = 100, state?: "failed") => {
+      const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+      if (state) query.set("state", state);
+      return request<OutreachFilePage>(`/outreach/${accountId}/files/${listId}?${query}`);
+    },
   },
 };
 

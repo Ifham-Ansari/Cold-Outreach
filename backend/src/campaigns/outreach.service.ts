@@ -118,13 +118,40 @@ export class OutreachService {
     return { now: new Date(now).toISOString(), step, leads };
   }
 
+  /** Leads whose current failed send is for this sequence step. */
+  async failed(accountId: string, step: CampaignStep) {
+    const account = await this.accounts.get(accountId);
+    const { lists, progress, now } = await this.evaluate(account.id);
+    const leads = lists.flatMap((list) =>
+      list.rows.flatMap((row) => {
+        const lead = progress.get(leadKey(list.id, row.row))!;
+        if (lead.state !== 'failed' || lead.nextStep !== step) return [];
+        return [
+          {
+            listId: list.id,
+            fileName: list.fileName,
+            row: row.row,
+            businessName: row.businessName,
+            location: row.location,
+            email: row.email,
+            state: lead.state,
+            lastSentAt: lead.lastSentAt,
+            dueAt: lead.dueAt,
+            note: lead.note,
+          },
+        ];
+      }),
+    );
+    return { now: new Date(now).toISOString(), step, leads };
+  }
+
   /** One assigned file's leads, with each lead's campaign progress. */
-  async file(accountId: string, listId: string, page: number, pageSize: number) {
+  async file(accountId: string, listId: string, page: number, pageSize: number, state?: 'failed') {
     const account = await this.accounts.get(accountId);
     const { lists, progress, now } = await this.evaluate(account.id);
     const list = lists.find((l) => l.id === listId);
     if (!list) throw new NotFoundException(`This lead file is not assigned to ${account.email}.`);
-    const leads = list.rows.filter((row) => !row.deleted);
+    const leads = list.rows.filter((row) => !row.deleted && (!state || progress.get(leadKey(list.id, row.row))?.state === state));
     const totalPages = Math.max(1, Math.ceil(leads.length / pageSize));
     const current = Math.min(Math.max(1, page), totalPages);
     const rows = leads.slice((current - 1) * pageSize, current * pageSize);
@@ -134,6 +161,7 @@ export class OutreachService {
       page: current,
       pageSize,
       totalPages,
+      matching: leads.length,
       // `steps` includes rows emailed before per-step tracking existed.
       rows: rows.map((row) => ({ ...row, steps: stepHistory(row), progress: progress.get(leadKey(list.id, row.row))! })),
     };

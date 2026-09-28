@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Search, Trash2 } from "lucide-react";
-import { api, errorText, LEAD_STAGES, type ContactRow, type ContactsPage, type LeadStage, type ListSummary } from "@/lib/api";
+import { api, errorText, LEAD_FILTER_STAGES, type ContactRow, type ContactsPage, type LeadFilterStage, type ListSummary } from "@/lib/api";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { EMPTY_RANGE, parseRange, toRangeInput, type RangeInput } from "@/lib/range";
 import { Alert, Badge, Button, cx, EmptyState, Input, selectClass, SkeletonRows, Spinner, useNotifications } from "./ui";
@@ -10,7 +10,7 @@ import { Alert, Badge, Button, cx, EmptyState, Input, selectClass, SkeletonRows,
 const PAGE_SIZE = 100;
 const SEARCH_DELAY_MS = 300;
 
-export const STAGE_LABELS: Record<LeadStage, string> = {
+export const STAGE_LABELS: Record<LeadFilterStage, string> = {
   not_sent: "Not sent",
   sent: "Sent",
   followup_1: "Follow-up 1",
@@ -18,6 +18,7 @@ export const STAGE_LABELS: Record<LeadStage, string> = {
   followup_3: "Follow-up 3",
   followup_4: "Follow-up 4",
   followup_5: "Follow-up 5",
+  failed: "Failed",
 };
 
 /**
@@ -49,7 +50,7 @@ export function LeadsBrowser({
   const [search, setSearch] = useState("");
   /** The search the table shows, updated shortly after typing stops. */
   const [searchQuery, setSearchQuery] = useState("");
-  const [status, setStatus] = useState<LeadStage | null>(null);
+  const [status, setStatus] = useState<LeadFilterStage | null>(null);
   /** Bumped to reload the page, e.g. after a row is deleted. */
   const [version, setVersion] = useState(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -94,7 +95,7 @@ export function LeadsBrowser({
     }, SEARCH_DELAY_MS);
   }
 
-  function changeStatus(value: LeadStage | null) {
+  function changeStatus(value: LeadFilterStage | null) {
     setStatus(value);
     setPage(1);
   }
@@ -200,12 +201,12 @@ export function LeadsBrowser({
         </div>
         <select
           value={status ?? ""}
-          onChange={(e) => changeStatus((e.target.value || null) as LeadStage | null)}
+          onChange={(e) => changeStatus((e.target.value || null) as LeadFilterStage | null)}
           className={selectClass}
           aria-label="Filter by status"
         >
           <option value="">All statuses{data ? ` (${formatNumber(data.counts.all)})` : ""}</option>
-          {LEAD_STAGES.map((stage) => (
+          {LEAD_FILTER_STAGES.map((stage) => (
             <option key={stage} value={stage}>
               {STAGE_LABELS[stage]}
               {data ? ` (${formatNumber(data.counts[stage])})` : ""}

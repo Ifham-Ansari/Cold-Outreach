@@ -75,7 +75,7 @@ export interface LeadListRow {
   email: string;
   valid: boolean;
   status: RowStatus;
-  stage: LeadStage;
+  stage: LeadFilterStage;
   /** Marked replied, here or on the sender's Assigned leads page. */
   replied: boolean;
   outcome: LeadOutcome | null;
@@ -156,7 +156,7 @@ export interface LeadsFilter {
   /** An outcome, or `none` for leads without one. */
   outcome?: LeadOutcome | 'none';
   replied?: 'yes' | 'no';
-  stage?: LeadStage;
+  stage?: LeadFilterStage;
   /** A sender id, or `none` for files without a sender. */
   senderId?: string;
   listId?: string;
@@ -165,6 +165,9 @@ export interface LeadsFilter {
 /** Where a lead is in the sequence, for the Import Leads filter: the furthest email it has received. */
 export const LEAD_STAGES = ['not_sent', 'sent', 'followup_1', 'followup_2', 'followup_3', 'followup_4', 'followup_5'] as const;
 export type LeadStage = (typeof LEAD_STAGES)[number];
+/** Sequence stages plus delivery failures that can be retried. */
+export const LEAD_FILTER_STAGES = [...LEAD_STAGES, 'failed'] as const;
+export type LeadFilterStage = (typeof LEAD_FILTER_STAGES)[number];
 
 export interface ContactList {
   id: string;
@@ -288,15 +291,15 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
    * contains `search` and that are at `stage`. `counts` has how many leads
    * matching the search are at each stage. Deleted rows are never listed.
    */
-  async page(id: string, page: number, pageSize: number, { search = '', stage }: { search?: string; stage?: LeadStage } = {}) {
+  async page(id: string, page: number, pageSize: number, { search = '', stage }: { search?: string; stage?: LeadFilterStage } = {}) {
     const list = withoutMongoId(await this.stored(id));
     const needle = search.trim().toLowerCase();
     const found = list.rows.filter(
       (row) => !row.deleted && (!needle || [row.businessName, row.email, row.extraData?.name].some((value) => value?.toLowerCase().includes(needle))),
     );
-    const counts = Object.fromEntries(LEAD_STAGES.map((key) => [key, 0])) as Record<LeadStage, number>;
-    for (const row of found) counts[leadStage(row)]++;
-    const matching = stage ? found.filter((row) => leadStage(row) === stage) : found;
+    const counts = Object.fromEntries(LEAD_FILTER_STAGES.map((key) => [key, 0])) as Record<LeadFilterStage, number>;
+    for (const row of found) counts[leadFilterStage(row)]++;
+    const matching = stage ? found.filter((row) => leadFilterStage(row) === stage) : found;
 
     const totalPages = Math.max(1, Math.ceil(matching.length / pageSize));
     const current = Math.min(Math.max(1, page), totalPages);
@@ -377,7 +380,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
       for (const row of list.rows) {
         if (row.deleted) continue;
         if (needle && ![row.businessName, row.email, row.extraData?.name].some((value) => value?.toLowerCase().includes(needle))) continue;
-        const stage = leadStage(row);
+        const stage = leadFilterStage(row);
         if (filter.stage && stage !== filter.stage) continue;
         const history = stepHistory(row);
         const sentTimes = Object.values(history).map((record) => record?.sentAt).filter((at): at is string => Boolean(at));
@@ -816,4 +819,14 @@ export function leadStage(row: ContactRow): LeadStage {
     if (history[CAMPAIGN_STEPS[i]]?.status === 'sent') return CAMPAIGN_STEPS[i] as LeadStage;
   }
   return history.initial?.status === 'sent' ? 'sent' : 'not_sent';
+}
+
+/** Failed is a filter-only state: it means the next send in the sequence can be retried. */
+export function leadFilterStage(row: ContactRow): LeadFilterStage {
+  if (row.status === 'failed') return 'failed';
+  if (!row.valid || row.status === 'replied' || row.status === 'unsubscribed' || isOutOfCampaign(row)) return leadStage(row);
+  const history = stepHistory(row);
+  const lastSentIndex = CAMPAIGN_STEPS.findLastIndex((step) => history[step]?.status === 'sent');
+  const nextStep = CAMPAIGN_STEPS[lastSentIndex + 1];
+  return nextStep && history[nextStep]?.status === 'failed' ? 'failed' : leadStage(row);
 }

@@ -195,6 +195,7 @@ function OutreachTab({
   const { account, steps, overview } = data;
   const [openStep, setOpenStep] = useState<EmailKey | null>(initialReview);
   const [reviewing, setReviewing] = useState<EmailKey | null>(initialReview);
+  const [failedFor, setFailedFor] = useState<EmailKey | null>(null);
 
   // The sender's emails are saved in the database, so they're the same on every device.
   const [draft, setDraft] = useState<AccountDraft | null>(null);
@@ -362,6 +363,10 @@ function OutreachTab({
                 setReviewing(null);
               }}
               onReview={() => review(key)}
+              onShowFailed={() => setFailedFor(failedFor === key ? null : key)}
+              failedPanel={
+                failedFor === key ? <FailedLeadsPanel accountId={account.id} email={key} onClose={() => setFailedFor(null)} /> : null
+              }
             >
               {!draft ? (
                 <div className="mt-4 flex justify-center rounded-xl border border-zinc-200 bg-zinc-50/40 p-6">
@@ -416,6 +421,8 @@ function StepRow({
   open,
   onToggle,
   onReview,
+  onShowFailed,
+  failedPanel,
   children,
 }: {
   /** The email this row edits and sends; `step` is the progress of the step it is sent as. */
@@ -430,6 +437,8 @@ function StepRow({
   open: boolean;
   onToggle: () => void;
   onReview: () => void;
+  onShowFailed: () => void;
+  failedPanel: React.ReactNode;
   children: React.ReactNode;
 }) {
   const status = STEP_STATUS[step.status];
@@ -496,6 +505,11 @@ function StepRow({
           {step.failed > 0 && <span className="block text-red-600">{formatNumber(step.failed)} failed, can be retried</span>}
         </p>
         <div className="flex gap-2">
+          {step.failed > 0 && (
+            <Button size="sm" variant="ghost" onClick={onShowFailed}>
+              View {formatNumber(step.failed)} failed
+            </Button>
+          )}
           <Button size="sm" variant="ghost" onClick={onToggle}>
             {open ? "Close" : "Edit email"}
           </Button>
@@ -505,7 +519,77 @@ function StepRow({
         </div>
       </div>
       {open && children}
+      {failedPanel}
     </li>
+  );
+}
+
+function FailedLeadsPanel({ accountId, email, onClose }: { accountId: string; email: EmailKey; onClose: () => void }) {
+  const step = stepOfEmail(email);
+  const [leads, setLeads] = useState<EligibleLead[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.outreach
+      .failed(accountId, step)
+      .then((result) => {
+        if (!cancelled) setLeads(result.leads);
+      })
+      .catch((err) => !cancelled && setError(errorText(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, step]);
+
+  return (
+    <div className="mt-4 overflow-hidden rounded-xl border border-red-200 bg-red-50/40">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-100 px-4 py-3">
+        <div>
+          <h4 className="text-sm font-semibold text-zinc-900">Failed emails for {emailLabel(email)}</h4>
+          {leads && <p className="mt-0.5 text-xs text-zinc-600">{formatNumber(leads.length)} lead{leads.length === 1 ? "" : "s"} can be retried from this email.</p>}
+        </div>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Close
+        </Button>
+      </div>
+      {error && <div className="p-4"><Alert tone="danger">{error}</Alert></div>}
+      {!leads && !error && (
+        <div className="flex justify-center py-6">
+          <Spinner className="size-5 text-red-600" />
+        </div>
+      )}
+      {leads && leads.length === 0 && <p className="px-4 py-5 text-sm text-zinc-600">No failed emails remain for this step.</p>}
+      {leads && leads.length > 0 && (
+        <div className="max-h-80 overflow-auto">
+          <table className="w-full min-w-160 text-left text-sm">
+            <thead className="sticky top-0 bg-red-50/95 text-xs font-medium tracking-wide text-zinc-500 uppercase backdrop-blur">
+              <tr>
+                <th className="px-4 py-2 font-medium">Lead</th>
+                <th className="px-4 py-2 font-medium">Lead file</th>
+                <th className="px-4 py-2 font-medium">Failure reason</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-red-100">
+              {leads.map((lead) => (
+                <tr key={leadId(lead)} className="hover:bg-red-50/60">
+                  <td className="max-w-72 px-4 py-2">
+                    <p className="truncate font-medium text-zinc-900">{lead.businessName || lead.email}</p>
+                    <p className="truncate text-xs text-zinc-500">{lead.email}</p>
+                  </td>
+                  <td className="px-4 py-2 text-zinc-600">
+                    {lead.fileName} <span className="text-xs text-zinc-400">row {lead.row}</span>
+                  </td>
+                  <td className="max-w-96 px-4 py-2 text-xs text-red-700" title={lead.note ?? undefined}>
+                    <span className="line-clamp-2">{lead.note ?? "Send failed"}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

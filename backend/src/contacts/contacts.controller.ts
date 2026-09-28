@@ -15,7 +15,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { ContactsService, LEAD_STAGES, type LeadStage } from './contacts.service.js';
+import { ContactsService, LEAD_FILTER_STAGES, type LeadFilterStage } from './contacts.service.js';
 import { WorkbookParseError } from './xlsx-parser.js';
 
 @Controller('contacts')
@@ -57,12 +57,12 @@ export class ContactsController {
     @Query('search') search?: string,
     @Query('status') status?: string,
   ) {
-    if (status && !LEAD_STAGES.includes(status as LeadStage)) {
-      throw new BadRequestException(`Status must be one of: ${LEAD_STAGES.join(', ')}.`);
+    if (status && !LEAD_FILTER_STAGES.includes(status as LeadFilterStage)) {
+      throw new BadRequestException(`Status must be one of: ${LEAD_FILTER_STAGES.join(', ')}.`);
     }
     return this.contacts.page(id, page, Math.min(Math.max(pageSize, 10), 500), {
       search: search ?? '',
-      stage: (status || undefined) as LeadStage | undefined,
+      stage: (status || undefined) as LeadFilterStage | undefined,
     });
   }
 

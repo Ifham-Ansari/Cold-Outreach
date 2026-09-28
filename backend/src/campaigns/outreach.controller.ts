@@ -25,13 +25,23 @@ export class OutreachController {
     return this.outreach.eligible(accountId, step as CampaignStep);
   }
 
+  @Get(':accountId/failed')
+  failed(@Param('accountId') accountId: string, @Query('step') step: string) {
+    if (!CAMPAIGN_STEPS.includes(step as CampaignStep)) {
+      throw new BadRequestException(`step must be one of: ${CAMPAIGN_STEPS.join(', ')}`);
+    }
+    return this.outreach.failed(accountId, step as CampaignStep);
+  }
+
   @Get(':accountId/files/:listId')
   file(
     @Param('accountId') accountId: string,
     @Param('listId') listId: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
     @Query('pageSize', new DefaultValuePipe(100), ParseIntPipe) pageSize: number,
+    @Query('state') state?: string,
   ) {
-    return this.outreach.file(accountId, listId, page, Math.min(Math.max(pageSize, 10), 500));
+    if (state && state !== 'failed') throw new BadRequestException('state must be failed.');
+    return this.outreach.file(accountId, listId, page, Math.min(Math.max(pageSize, 10), 500), state === 'failed' ? state : undefined);
   }
 }
