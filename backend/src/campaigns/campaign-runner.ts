@@ -11,10 +11,13 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 const ERROR_RETRY_MS = 30_000;
 /** On shutdown, how long to wait for emails being handed to the mail server right now. */
 const SHUTDOWN_WAIT_MS = 30_000;
+/** Campaigns are assigned to these workers alternately when they become ready. */
+const WORKER_COUNT = 2;
 
 /**
  * Sends every campaign from the server, so no browser tab has to stay open.
- * Each sender's campaign runs on its own, so senders send in parallel.
+ * Two workers send campaigns in round-robin order, so both bulk sends and
+ * follow-ups share the same bounded backend capacity.
  *
  * A campaign is sent in runs (CampaignsService.run). Nothing is checked over and
  * over: between runs, and until a scheduled send's start time, it waits on one
@@ -28,6 +31,14 @@ export class CampaignRunner implements OnApplicationBootstrap, OnApplicationShut
   private readonly loops = new Map<string, Promise<void>>();
   /** Campaigns asked to start while their loop was ending; started again once it has. */
   private readonly again = new Set<string>();
+  /** Campaign queues, one for each sender worker. */
+  private readonly workerQueues = Array.from({ length: WORKER_COUNT }, () => [] as string[]);
+  private readonly workerRunning = Array.from({ length: WORKER_COUNT }, () => false);
+  /** Prevents a campaign from being queued twice before its worker starts it. */
+  private readonly queued = new Set<string>();
+  /** Keeps a campaign on the worker it was first assigned to, including later runs. */
+  private readonly workerAssignments = new Map<string, number>();
+  private nextWorker = 0;
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly shutdown = new AbortController();
 
@@ -53,24 +64,55 @@ export class CampaignRunner implements OnApplicationBootstrap, OnApplicationShut
     await Promise.race([Promise.allSettled(this.loops.values()), sleep(SHUTDOWN_WAIT_MS)]);
   }
 
-  /** Sends the campaign until it finishes or has to wait, unless it is already being sent. */
+  /** Queues a campaign on worker 1 then worker 2, repeating for every new campaign. */
   drive(id: string) {
     if (this.shutdown.signal.aborted) return;
     if (this.loops.has(id)) {
       this.again.add(id);
       return;
     }
+    if (this.queued.has(id)) return;
     this.clearTimer(id);
-    const loop = this.runUntilWaiting(id)
-      .catch((err: unknown) => {
-        this.logger.error(`Campaign ${id}: ${(err as Error).message}. Trying again in ${seconds(ERROR_RETRY_MS)}`);
-        this.later(id, ERROR_RETRY_MS);
-      })
-      .finally(() => {
-        this.loops.delete(id);
-        if (this.again.delete(id)) this.drive(id);
-      });
-    this.loops.set(id, loop);
+    const worker = this.workerAssignments.get(id) ?? this.assignWorker(id);
+    this.workerQueues[worker].push(id);
+    this.queued.add(id);
+    void this.runWorker(worker);
+  }
+
+  private assignWorker(id: string) {
+    const worker = this.nextWorker;
+    this.nextWorker = (this.nextWorker + 1) % WORKER_COUNT;
+    this.workerAssignments.set(id, worker);
+    this.logger.debug(`Campaign ${id}: assigned to worker ${worker + 1}`);
+    return worker;
+  }
+
+  /** Runs one assigned campaign at a time, leaving other worker queues independent. */
+  private async runWorker(worker: number) {
+    if (this.workerRunning[worker] || this.shutdown.signal.aborted) return;
+    this.workerRunning[worker] = true;
+    try {
+      let id = this.workerQueues[worker].shift();
+      while (id && !this.shutdown.signal.aborted) {
+        const campaignId = id;
+        this.queued.delete(campaignId);
+        const loop = this.runUntilWaiting(campaignId)
+          .catch((err: unknown) => {
+            this.logger.error(`Campaign ${campaignId}: ${(err as Error).message}. Trying again in ${seconds(ERROR_RETRY_MS)}`);
+            this.later(campaignId, ERROR_RETRY_MS);
+          })
+          .finally(() => {
+            this.loops.delete(campaignId);
+            if (this.again.delete(campaignId)) this.drive(campaignId);
+          });
+        this.loops.set(campaignId, loop);
+        await loop;
+        id = this.workerQueues[worker].shift();
+      }
+    } finally {
+      this.workerRunning[worker] = false;
+      if (this.workerQueues[worker].length && !this.shutdown.signal.aborted) void this.runWorker(worker);
+    }
   }
 
   private async runUntilWaiting(id: string) {
