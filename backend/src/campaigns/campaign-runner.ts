@@ -50,6 +50,7 @@ export class CampaignRunner implements OnApplicationBootstrap, OnApplicationShut
   onApplicationBootstrap() {
     this.events.on('ready', (id) => this.drive(id));
     this.events.on('released', (accountId) => void this.startWaiting(accountId));
+    this.logger.log(`Started ${WORKER_COUNT} campaign workers: worker 1 and worker 2`);
     // Not awaited, so the API starts listening straight away.
     void this.pickUpUnfinished();
   }
@@ -83,7 +84,7 @@ export class CampaignRunner implements OnApplicationBootstrap, OnApplicationShut
     const worker = this.nextWorker;
     this.nextWorker = (this.nextWorker + 1) % WORKER_COUNT;
     this.workerAssignments.set(id, worker);
-    this.logger.debug(`Campaign ${id}: assigned to worker ${worker + 1}`);
+    this.logger.log(`Campaign ${id}: assigned to worker ${worker + 1}`);
     return worker;
   }
 
@@ -96,6 +97,7 @@ export class CampaignRunner implements OnApplicationBootstrap, OnApplicationShut
       while (id && !this.shutdown.signal.aborted) {
         const campaignId = id;
         this.queued.delete(campaignId);
+        this.logger.log(`Worker ${worker + 1}: processing campaign ${campaignId}`);
         const loop = this.runUntilWaiting(campaignId)
           .catch((err: unknown) => {
             this.logger.error(`Campaign ${campaignId}: ${(err as Error).message}. Trying again in ${seconds(ERROR_RETRY_MS)}`);
