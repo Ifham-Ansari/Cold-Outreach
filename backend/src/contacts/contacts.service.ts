@@ -230,7 +230,7 @@ export class ContactsService implements OnApplicationBootstrap, OnApplicationShu
   }
 
   async importWorkbook(fileName: string, buffer: Buffer): Promise<ListSummary> {
-    const parsed = await parseContactsWorkbook(buffer);
+    const parsed = await parseContactsWorkbook(buffer, /\.csv$/i.test(fileName) ? 'csv' : 'xlsx');
     const id = randomUUID();
     const list: Doc<ContactList> = {
       _id: id,

@@ -140,7 +140,7 @@ Open `https://<backend>.vercel.app/api/health` in the browser. You should see:
 
 1. Open the frontend URL and sign in.
 2. **Sender account:** if you didn't migrate, add your Gmail/Zoho sender again. Click **Verify** if it's already there.
-3. Upload the `.xlsx` contact list (under 4 MB).
+3. Upload the `.xlsx` or `.csv` contact list (under 4 MB).
 4. Choose **Document** or **Video** and upload the attachment (up to 18 MB).
 5. Click **Send test** to yourself and check the email and attachment.
 6. Send a small real batch first (for example 5 rows), then your 40–50 rows. Keep the tab open until the status is **Completed**.

@@ -671,7 +671,7 @@ export const api = {
     list: () => request<ListSummary[]>("/contacts"),
     upload: (file: File, onProgress?: (f: number) => void) => upload<ListSummary>("/contacts/upload", file, onProgress),
     /** `search` matches name or email; `status` keeps leads at one stage. */
-    page: (id: string, page: number, pageSize = 100, filter: { search?: string; status?: LeadStage | null } = {}) => {
+    page: (id: string, page: number, pageSize = 100, filter: { search?: string; status?: LeadFilterStage | null } = {}) => {
       const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
       if (filter.search?.trim()) query.set("search", filter.search.trim());
       if (filter.status) query.set("status", filter.status);

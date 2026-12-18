@@ -379,7 +379,7 @@ export function LeadsPage({ onImport }: { onImport: () => void }) {
                       <EmptyState
                         icon={<BookUser />}
                         title="No leads yet"
-                        description="Import an XLSX lead file to start tracking replies and outcomes."
+                        description="Import an XLSX or CSV lead file to start tracking replies and outcomes."
                         action={
                           <Button size="sm" variant="primary" onClick={onImport}>
                             Import a lead file

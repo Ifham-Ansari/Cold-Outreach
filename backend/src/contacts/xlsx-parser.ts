@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
 
 export interface ParsedContact {
@@ -23,7 +24,7 @@ type Field = 'email' | 'businessName' | 'location';
 const HEADER_ALIASES: Record<Field, string[]> = {
   email: ['email', 'emailaddress', 'emails', 'emailid', 'businessemail', 'contactemail', 'mail'],
   businessName: [
-    'businessname', 'business', 'companyname', 'company', 'storename', 'shopname',
+    'businessname', 'agencyname', 'business', 'companyname', 'company', 'storename', 'shopname',
     'brandname', 'brand', 'organization', 'organisation', 'name', 'title',
   ],
   location: ['location', 'address', 'fulladdress', 'city', 'area', 'region', 'state', 'country', 'place'],
@@ -32,23 +33,34 @@ const HEADER_ALIASES: Record<Field, string[]> = {
 const EMAIL_RE = /[^\s@<>(),;:"'[\]]+@[^\s@<>(),;:"'[\]]+\.[a-z]{2,}/i;
 const HEADER_SCAN_ROWS = 10;
 
-export async function parseContactsWorkbook(buffer: Buffer): Promise<ParsedSheet> {
+export async function parseContactsWorkbook(buffer: Buffer, format: 'xlsx' | 'csv' = 'xlsx'): Promise<ParsedSheet> {
   const workbook = new ExcelJS.Workbook();
   try {
-    await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+    if (format === 'csv') {
+      await workbook.csv.read(Readable.from([buffer]), {
+        sheetName: 'CSV',
+        // Keep IDs like 00042 and date-like strings exactly as exported.
+        map: (value: string) => value,
+      });
+    } else {
+      await workbook.xlsx.load(buffer as unknown as ExcelJS.Buffer);
+    }
   } catch {
-    throw new WorkbookParseError('This file could not be read. Save it as .xlsx (Excel Workbook) and try again.');
+    throw new WorkbookParseError(format === 'csv'
+      ? 'Could not read this CSV. Save it as UTF-8 CSV and quote cells containing commas or line breaks.'
+      : 'This file could not be read. Save it as .xlsx (Excel Workbook) and try again.');
   }
 
   const sheet = workbook.worksheets.find((ws) => ws.actualRowCount > 0);
-  if (!sheet) throw new WorkbookParseError('The workbook is empty.');
+  if (!sheet) throw new WorkbookParseError('The lead file is empty.');
 
-  const grid = readGrid(sheet);
-  const { headerIndex, columns } = detectColumns(grid);
-  const header = grid[headerIndex];
+  const rows = readGrid(sheet);
+  const { headerIndex, columns } = detectColumns(rows.map(({ cells }) => cells));
+  const header = rows[headerIndex].cells;
+  const keys = header.map(templateKey);
 
   const contacts: ParsedContact[] = [];
-  for (const cells of grid.slice(headerIndex + 1)) {
+  for (const { cells, row } of rows.slice(headerIndex + 1)) {
     const businessName = columns.businessName === null ? '' : (cells[columns.businessName] ?? '');
     const location = columns.location === null ? '' : (cells[columns.location] ?? '');
     const rawEmail = cells[columns.email] ?? '';
@@ -61,7 +73,11 @@ export async function parseContactsWorkbook(buffer: Buffer): Promise<ParsedSheet
       email: match ? match[0].toLowerCase() : rawEmail,
       valid: Boolean(match),
       extraData: Object.fromEntries(
-        header.map((column, index) => [templateKey(column, index), cells[index] ?? '']),
+        keys.map((key, index) => {
+          // Use link targets for demo/video columns but keep display names for linked agencies.
+          const url = key.endsWith('_link') ? row.findCell(index + 1)?.hyperlink : undefined;
+          return [key, url && /^https?:\/\//i.test(url) ? url : (cells[index] ?? '')];
+        }),
       ),
     });
   }
@@ -90,14 +106,14 @@ function templateKey(header: string, index: number): string {
 }
 
 /** Rows as arrays of trimmed strings, 0-indexed by column, empty rows dropped. */
-function readGrid(sheet: ExcelJS.Worksheet): string[][] {
-  const grid: string[][] = [];
+function readGrid(sheet: ExcelJS.Worksheet) {
+  const grid: { cells: string[]; row: ExcelJS.Row }[] = [];
   sheet.eachRow({ includeEmpty: false }, (row) => {
     const cells: string[] = [];
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      cells[colNumber - 1] = cellToString(cell.value).replace(/\s+/g, ' ').trim();
+      cells[colNumber - 1] = cellToString(cell.value).replace(/\r\n?/g, '\n').trim();
     });
-    if (cells.some(Boolean)) grid.push(Array.from(cells, (c) => c ?? ''));
+    if (cells.some(Boolean)) grid.push({ cells: Array.from(cells, (c) => c ?? ''), row });
   });
   return grid;
 }
@@ -120,7 +136,13 @@ function detectColumns(grid: string[][]): {
 } {
   for (let r = 0; r < Math.min(grid.length, HEADER_SCAN_ROWS); r++) {
     const email = bestColumn(grid[r], 'email', new Set());
-    if (email === null) continue;
+    if (email === null) {
+      // Never infer a recipient from a signature in the prewritten email.
+      if (grid[r].some((text) => text.toLowerCase().replace(/[^a-z0-9]/g, '') === 'emailbody')) {
+        throw new WorkbookParseError('Add an "Email" column for recipient addresses alongside "Email_Body".');
+      }
+      continue;
+    }
     const used = new Set([email]);
     const businessName = bestColumn(grid[r], 'businessName', used);
     if (businessName !== null) used.add(businessName);
@@ -138,7 +160,7 @@ function detectColumns(grid: string[][]): {
   }
   const email = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
   if (email === undefined) {
-    throw new WorkbookParseError('Could not find an email column. Add a header row with "Business Name", "Location" and "Email".');
+    throw new WorkbookParseError('Could not find an email column. Add an "Email" header for recipient addresses.');
   }
   const used = new Set([email]);
   const businessName = bestColumn(grid[0], 'businessName', used);
@@ -156,6 +178,7 @@ function bestColumn(header: string[], field: Field, exclude: Set<number>): numbe
   for (const [col, text] of header.entries()) {
     if (exclude.has(col) || !text) continue;
     const normalized = text.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (field === 'email' && normalized === 'emailbody') continue;
     for (const [rank, alias] of HEADER_ALIASES[field].entries()) {
       // Exact header names beat partial ones ("Business Name" over "Contact Name").
       const score =

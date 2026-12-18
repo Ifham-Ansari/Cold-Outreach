@@ -381,7 +381,7 @@ function OutreachTab({
                   subjectPlaceholder={step.step === "initial" ? "Quick idea for {{business_name}}" : "Following up, {{business_name}}"}
                 />
                 <AttachmentPicker content={draft.steps[key]} onChange={(patch) => updateStep(key, patch)} />
-                <TestEmail content={draft.steps[key]} account={account} />
+                <TestEmail content={draft.steps[key]} account={account} files={data.files} />
                 {reviewing === key && (
                   <ReviewPanel
                     account={account}

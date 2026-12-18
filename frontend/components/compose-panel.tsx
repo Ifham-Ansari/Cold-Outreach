@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api, errorText, type Account, type Attachment, type AttachmentKind } from "@/lib/api";
+import { api, errorText, type Account, type Attachment, type AttachmentKind, type FileProgress } from "@/lib/api";
 import type { AttachmentChoice, StepContent } from "@/lib/draft";
 import { formatBytes } from "@/lib/format";
-import { Alert, Button, cx, Field, Input, ProgressBar, Segmented, Textarea, useNotifications } from "./ui";
+import { Alert, Button, cx, Field, Input, ProgressBar, Segmented, selectClass, Textarea, useNotifications } from "./ui";
 
 const PLACEHOLDERS = [
   { tag: "{{business_name}}", label: "Business name" },
@@ -35,7 +35,7 @@ export function TemplateFields({
 }) {
   const subjectRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const lastFocused = useRef<"subject" | "body">("body");
+  const [field, setField] = useState<"subject" | "body">("body");
   const placeholders = [
     ...PLACEHOLDERS,
     ...columns
@@ -45,7 +45,6 @@ export function TemplateFields({
   ];
 
   function insertPlaceholder(tag: string) {
-    const field = lastFocused.current;
     const el = field === "subject" ? subjectRef.current : bodyRef.current;
     if (!el) return;
     const value = field === "subject" ? content.subject : content.body;
@@ -65,17 +64,18 @@ export function TemplateFields({
           ref={subjectRef}
           value={content.subject}
           maxLength={250}
-          onFocus={() => (lastFocused.current = "subject")}
+          onFocus={() => setField("subject")}
           onChange={(e) => onChange({ subject: e.target.value })}
           placeholder={subjectPlaceholder}
         />
       </Field>
 
       <div>
-        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium text-zinc-700">Body</span>
+        <div className="mb-3 space-y-1.5">
+          <p className="text-xs text-zinc-600">
+            Insert into <strong>{field === "subject" ? "Subject" : "Body"}</strong> · Click either field to change where a placeholder goes.
+          </p>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs text-zinc-500">Insert:</span>
             {placeholders.map((p) => (
               <button
                 key={p.tag}
@@ -89,16 +89,23 @@ export function TemplateFields({
               </button>
             ))}
           </div>
+          {placeholders.some((p) => p.tag === "{{subject}}") && placeholders.some((p) => p.tag === "{{email_body}}") && (
+            <p className="text-xs text-zinc-500">
+              To use each lead’s written email, put <code>{"{{subject}}"}</code> in Subject and <code>{"{{email_body}}"}</code> in Body.
+            </p>
+          )}
         </div>
-        <Textarea
-          ref={bodyRef}
-          rows={12}
-          value={content.body}
-          onFocus={() => (lastFocused.current = "body")}
-          onChange={(e) => onChange({ body: e.target.value })}
-        />
+        <Field label="Body">
+          <Textarea
+            ref={bodyRef}
+            rows={12}
+            value={content.body}
+            onFocus={() => setField("body")}
+            onChange={(e) => onChange({ body: e.target.value })}
+          />
+        </Field>
         <p className="mt-1 text-xs text-zinc-500">
-          Plain text; links are made clickable. Use a fallback for empty cells like{" "}
+          Links in plain text become clickable. Use a fallback for empty cells like{" "}
           <code className="rounded-md bg-zinc-100 px-1.5 py-0.5 font-mono text-[0.8em] text-zinc-700">{"{{business_name|there}}"}</code>.
         </p>
       </div>
@@ -246,7 +253,14 @@ export function AttachmentPicker({ content, onChange }: { content: StepContent; 
 }
 
 /** Sends the email to one address, filled in from a real lead: the first in `listId`, or in the sender's first lead file. */
-export function TestEmail({ content, account, listId }: { content: StepContent; account: Account | null; listId?: string }) {
+export function TestEmail({ content, account, listId, files = [] }: {
+  content: StepContent;
+  account: Account | null;
+  listId?: string;
+  files?: Pick<FileProgress, "id" | "fileName">[];
+}) {
+  const [selectedFile, setSelectedFile] = useState("");
+  const sampleId = listId ?? files.find((file) => file.id === selectedFile)?.id ?? files[0]?.id;
   const [to, setTo] = useState("");
   const [sending, setSending] = useState(false);
   const [result, setResult] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
@@ -263,7 +277,7 @@ export function TestEmail({ content, account, listId }: { content: StepContent; 
         subject: content.subject,
         body: content.body,
         attachmentId: content.attachmentChoice === "none" ? null : (content.attachment?.id ?? null),
-        listId: listId ?? null,
+        listId: sampleId ?? null,
       });
       setResult({
         tone: "success",
@@ -282,6 +296,19 @@ export function TestEmail({ content, account, listId }: { content: StepContent; 
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium text-zinc-700">Send a test first</span>
+        {files.length > 1 && (
+          <select
+            className={cx(selectClass, "max-w-56")}
+            aria-label="Lead file for test email"
+            value={sampleId}
+            onChange={(e) => {
+              setSelectedFile(e.target.value);
+              setResult(null);
+            }}
+          >
+            {files.map((file) => <option key={file.id} value={file.id}>{file.fileName}</option>)}
+          </select>
+        )}
         <Input
           type="email"
           value={to}

@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { renderTemplate } from '../campaigns/template.js';
 import { parseContactsWorkbook, WorkbookParseError } from './xlsx-parser.js';
 
 async function workbook(rows: unknown[][]): Promise<Buffer> {
@@ -55,6 +56,50 @@ describe('parseContactsWorkbook', () => {
       ['Beta', 'b@beta.com'],
     ]);
   });
+
+  const headers = [
+    'Lead_ID', 'Priority_Tier', 'Agency_Name', 'Country', 'City', 'Email',
+    'Contact_Person_Name', 'First_Name_Used', 'Personalized_Hook', 'Subject', 'Email_Body',
+    'Video_Link', 'Live_Demo_Link', 'Outreach_Status', 'Research_Notes',
+  ];
+  const values = [
+    '00042', 'A', 'Atlas, Inc.', 'Pakistan', 'Karachi', 'SARA@atlas.test',
+    'Sara Khan', 'Sara', 'Your "new" site', 'Hello, Sara', 'Hi Sara,\n\nA  short note.',
+    'https://example.com/video', 'https://example.com/demo', 'New', 'Research, notes',
+  ];
+
+  it.each(['xlsx', 'csv'] as const)('renders all agency fields from %s', async (format) => {
+    const buffer = format === 'xlsx'
+      ? await workbook([headers, values])
+      : Buffer.from('\uFEFF' + headers.join(',') + '\r\n' +
+          '"00042","A","Atlas, Inc.","Pakistan","Karachi","SARA@atlas.test","Sara Khan","Sara","Your ""new"" site","Hello, Sara","Hi Sara,\r\n\r\nA  short note.","https://example.com/video","https://example.com/demo","New","Research, notes"\r\n');
+    const parsed = await parseContactsWorkbook(buffer, format);
+    expect(parsed.headers.columns).toEqual(headers);
+    expect(parsed.contacts).toHaveLength(1);
+    const [lead] = parsed.contacts;
+    expect(lead).toMatchObject({ businessName: 'Atlas, Inc.', location: 'Karachi', valid: true });
+    headers.forEach((header, i) => {
+      expect(renderTemplate(`{{${header}}}`, lead)).toBe(header === 'Email' ? 'sara@atlas.test' : values[i]);
+    });
+  });
+
+  it('uses XLSX link targets for video and demo links and keeps agency labels', async () => {
+    const link = (text: string) => ({ text, hyperlink: 'https://example.com/' + text });
+    const buffer = await workbook([
+      ['Contact_Person_Name', 'Agency_Name', 'Email', 'Video_Link', 'Live_Demo_Link'],
+      ['Sara', link('Atlas'), 'sara@atlas.test', link('video'), link('demo')],
+    ]);
+    const [lead] = (await parseContactsWorkbook(buffer)).contacts;
+    expect(renderTemplate('{{business_name}} {{video_link}} {{live_demo_link}}', lead))
+      .toBe('Atlas https://example.com/video https://example.com/demo');
+  });
+
+  it.each(['', 'Email,City\n"unclosed', 'Agency_Name,Email_Body\nAtlas,From me@example.com'])(
+    'rejects invalid CSV input %j',
+    async (csv) => {
+      await expect(parseContactsWorkbook(Buffer.from(csv), 'csv')).rejects.toBeInstanceOf(WorkbookParseError);
+    },
+  );
 
   it('rejects files that are not xlsx', async () => {
     await expect(parseContactsWorkbook(Buffer.from('hello'))).rejects.toBeInstanceOf(WorkbookParseError);

@@ -143,7 +143,7 @@ export function ContactsPanel({
       <PageHeader
         eyebrow="Pipeline"
         title="Import leads"
-        description="Each XLSX remains a separate lead file. Upload, assign one sender, then start a campaign for that file."
+        description="Upload an XLSX or CSV file with an Email column. Assign a sender to use the other columns as email placeholders."
         actions={
           <>
             {lists.length > 0 && (
@@ -163,18 +163,24 @@ export function ContactsPanel({
             <input
               ref={fileInput}
               type="file"
-              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               className="hidden"
               onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])}
             />
             <Button variant="primary" busy={uploadProgress !== null} onClick={() => fileInput.current?.click()}>
-              Import XLSX
+              Import XLSX or CSV
             </Button>
           </>
         }
       />
       <Card>
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
+            <a href="/lead-template.csv" download className="font-medium text-indigo-700 hover:underline">
+              Download the 15-column CSV template
+            </a>
+            <span>Includes agency, contact, subject, email body and demo links.</span>
+          </div>
           {uploadProgress !== null && <ProgressBar value={uploadProgress} />}
           {error && <Alert tone="danger">{error}</Alert>}
 
@@ -187,8 +193,8 @@ export function ContactsPanel({
               <span className="mb-2 flex size-11 items-center justify-center rounded-xl border border-zinc-200 bg-white text-indigo-600 shadow-xs transition-transform duration-200 ease-out-soft group-hover:-translate-y-0.5">
                 <FileUp className="size-5" aria-hidden />
               </span>
-              <span className="text-sm font-semibold text-zinc-900">Import an XLSX lead file</span>
-              <span className="text-xs text-zinc-500">.xlsx with a header row: Business Name · Location · Email</span>
+              <span className="text-sm font-semibold text-zinc-900">Choose an XLSX or CSV lead file</span>
+              <span className="text-xs text-zinc-500">Include a header row and one lead per row. Maximum file size is 4 MB.</span>
             </button>
           )}
 
@@ -202,7 +208,7 @@ export function ContactsPanel({
                 {list.failed > 0 && <span className="text-red-700">{formatNumber(list.failed)} failed</span>}
                 {(list.deleted ?? 0) > 0 && <span className="text-zinc-500">{formatNumber(list.deleted ?? 0)} deleted</span>}
                 <span className="text-xs text-zinc-400">
-                  Columns: {list.headers.businessName ?? "—"} / {list.headers.location ?? "—"} / {list.headers.email} · uploaded{" "}
+                  Main columns: {list.headers.businessName ?? "—"} / {list.headers.location ?? "—"} / {list.headers.email} · uploaded{" "}
                   {formatDateTime(list.uploadedAt)}
                 </span>
                 <Button size="sm" variant="ghost" className="ml-auto" onClick={removeList}>

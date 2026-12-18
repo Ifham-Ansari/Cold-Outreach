@@ -133,7 +133,7 @@ export function CrmOverview({ onNavigate }: { onNavigate: (view: "import" | "cam
                 <EmptyState
                   icon={<FileUp />}
                   title="No lead files imported"
-                  description="Import an XLSX file to start building your outreach pipeline."
+                  description="Import an XLSX or CSV file to start building your outreach pipeline."
                   action={
                     <Button size="sm" variant="primary" onClick={() => onNavigate("import")}>
                       Import leads

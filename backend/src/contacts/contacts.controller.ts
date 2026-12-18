@@ -31,9 +31,8 @@ export class ContactsController {
     }),
   )
   async upload(@UploadedFile() file?: Express.Multer.File) {
-    if (!file) throw new BadRequestException('Choose an .xlsx file to upload.');
-    if (!/\.xlsx$/i.test(file.originalname)) {
-      throw new BadRequestException('Only .xlsx files are supported. In Excel use File → Save As → Excel Workbook (.xlsx).');
+    if (!file || !/\.(xlsx|csv)$/i.test(file.originalname)) {
+      throw new BadRequestException('Choose an .xlsx or .csv lead file.');
     }
     try {
       return await this.contacts.importWorkbook(file.originalname, file.buffer);

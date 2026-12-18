@@ -1,8 +1,8 @@
 # Cold Outreach
 
-Send personalized cold emails from your own Gmail or company (Zoho) mailbox, with a video or document attached, to a chosen range of rows from an `.xlsx` lead list.
+Send personalized cold emails from your own Gmail or company (Zoho) mailbox, with a video or document attached, to a chosen range of rows from an `.xlsx` or `.csv` lead list.
 
-- `backend/` is the NestJS API on port 4000. It handles SMTP sending, xlsx parsing and the sending queue.
+- `backend/` is the NestJS API on port 4000. It handles SMTP sending, XLSX and CSV parsing and the sending queue.
 - `frontend/` is the Next.js dashboard on port 3000.
 
 ## Run it
@@ -26,8 +26,8 @@ To start only one app, use `pnpm dev:backend` or `pnpm dev:frontend`. `pnpm buil
    - **Gmail**: use an **App Password**, not your normal password. Turn on 2-Step Verification, then create one at https://myaccount.google.com/apppasswords.
    - **Company email (Zoho)**: `ifham@brandwings.online` is hosted by Zoho. Use your Zoho Mail password, or an app-specific password if two-factor login is on. The app tries `smtppro.zoho.com` first, then `smtp.zoho.com`, and saves whichever works.
    - Credentials are checked against the mail server before they are saved. Passwords are stored encrypted (with `ENCRYPTION_KEY`) in MongoDB.
-2. **Contacts.** Upload an `.xlsx` file whose header row has **Business Name**, **Location** and **Email**. Similar names such as Company, City, Address and E-mail are also recognized. Right after the upload you choose which sender the whole file is assigned to (you can change it later). Rows show 100 per page. Choose rows by typing *From*/*To*, by clicking a start row and then an end row, or with *Next 100 rows*.
-3. **Email.** Write the subject and body. You can use `{{business_name}}`, `{{location}}`, `{{email}}` and any other column, such as `{{phone}}`. A fallback like `{{business_name|there}}` is used when a cell is empty. Choose **Document** or **Video**, upload the file once, and reuse it for every batch. Use **Send test** to check the email before a real send.
+2. **Contacts.** Upload an `.xlsx` or UTF-8 `.csv` file with an **Email** header. The [lead template](frontend/public/lead-template.csv) includes all 15 agency fields. **Agency_Name** supplies the business name and **City** supplies the location. Similar names such as Company, City, Address and E-mail are also recognized. Right after the upload you choose which sender the whole file is assigned to (you can change it later). Rows show 100 per page. Choose rows by typing *From*/*To*, by clicking a start row and then an end row, or with *Next 100 rows*.
+3. **Email.** Click the subject or body and select a placeholder. To use each row’s prewritten email, set the subject to `{{subject}}` and the body to `{{email_body}}`. For a custom message, try `Hi {{first_name_used|there}},` followed by `{{personalized_hook}}` and `{{live_demo_link}}`. Quote CSV fields containing commas or line breaks and double any quotes inside them. `{{outreach_status}}` reads the imported value and does not set campaign state. You can use `{{business_name}}`, `{{location}}`, `{{email}}` and any other column, such as `{{phone}}`. A fallback like `{{business_name|there}}` is used when a cell is empty. Choose **Document** or **Video**, upload the file once, and reuse it for every batch. Use **Send test** to check the email before a real send.
 4. **Review & send.** Emails go out one at a time with a pause between them (varied ±20%). You can watch progress live and cancel at any time. The backend sends by itself, so you can close the dashboard; progress is pushed to every open dashboard over a WebSocket (Socket.IO). Each sender sends on its own, so several senders send at the same time. If the backend restarts, sending carries on where it left off.
 
 ### Outreach emails and follow-ups

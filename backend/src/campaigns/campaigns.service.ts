@@ -260,7 +260,7 @@ export class CampaignsService {
       toRow: dto.toRow,
       subject: dto.subject,
       body: dto.body,
-      campaignName: dto.campaignName?.trim() || list.fileName.replace(/\.xlsx$/i, ''),
+      campaignName: dto.campaignName?.trim() || list.fileName.replace(/\.(xlsx|csv)$/i, ''),
       attachmentId: attachment?.id ?? null,
       attachmentName: attachment?.originalName ?? null,
       delaySeconds: dto.delaySeconds,

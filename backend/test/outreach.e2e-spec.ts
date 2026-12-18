@@ -869,6 +869,33 @@ describe('test emails', () => {
     expect(outbox[0]).toMatchObject({ to: 'me@test.com', subject: 'For Sara', text: 'Hi Sara (555-0200) in Lahore. Sara, sara@leads.com.' });
   });
 
+  it('uses each CSV row’s subject and multiline body for test and campaign messages', async () => {
+    const csv = 'Agency_Name,Email,Subject,Email_Body,First_Name_Used,Video_Link\r\n' +
+      'Atlas,one@atlas.test,"Hello, Atlas","Hi Sara,\r\n\r\nYour video",Sara,https://atlas.test/1\r\n' +
+      'Bravo,two@bravo.test,Hello Bravo,Your demo,,https://bravo.test/2';
+    const { body: file } = await request(app.getHttpServer())
+      .post('/api/contacts/upload')
+      .set('Authorization', await token())
+      .attach('file', Buffer.from(csv), 'Agencies.CSV')
+      .expect(201);
+    expect(file).toMatchObject({ total: 2, valid: 2, headers: { businessName: 'Agency_Name', email: 'Email' } });
+    await post(`/contacts/${file.id}/sender`, { accountId });
+    const message = {
+      accountId, listId: file.id, subject: '{{subject}}', attachmentId: null,
+      body: '{{email_body}} for {{first_name_used|you}}\n{{video_link}}',
+    };
+    outbox.length = 0;
+    await post('/campaigns/test', { ...message, to: 'me@test.com' });
+    const started = await post('/campaigns', { ...message, fromRow: 1, toRow: 2, skipAlreadySent: true, delaySeconds: 5 });
+    expect(await runToEnd(started.id)).toMatchObject({ status: 'completed', sent: 2 });
+    const first = { subject: 'Hello, Atlas', text: 'Hi Sara,\n\nYour video for Sara\nhttps://atlas.test/1' };
+    expect(outbox).toEqual([
+      { to: 'me@test.com', ...first },
+      { to: 'one@atlas.test', ...first },
+      { to: 'two@bravo.test', subject: 'Hello Bravo', text: 'Your demo for you\nhttps://bravo.test/2' },
+    ]);
+  });
+
   it('fills {{name}} the same way in a real send', async () => {
     outbox.length = 0;
     const lists = await get('/contacts');
