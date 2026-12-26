@@ -24,6 +24,11 @@ export function renderTemplate(template: string, contact: TemplateContact): stri
   });
 }
 
+export function renderSubject(subject: string, contact: TemplateContact): string | undefined {
+  const rendered = renderTemplate(subject, contact).replace(/\s*\r?\n\s*/g, ' ').trim();
+  return rendered || undefined;
+}
+
 export function textToHtml(text: string): string {
   const escaped = text
     .replace(/&/g, '&amp;')

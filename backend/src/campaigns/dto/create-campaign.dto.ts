@@ -23,7 +23,6 @@ class EmailContentDto {
   accountId: string;
 
   @IsString()
-  @IsNotEmpty()
   @MaxLength(250)
   subject: string;
 

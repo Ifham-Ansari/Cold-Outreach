@@ -26,12 +26,14 @@ export function TemplateFields({
   onChange,
   columns,
   subjectPlaceholder = "Quick idea for {{business_name}}",
+  subjectOptional = false,
 }: {
   content: Pick<StepContent, "subject" | "body">;
   onChange: (patch: Partial<StepContent>) => void;
   /** Header row of the spreadsheet(s); each column becomes a placeholder. */
   columns: string[];
   subjectPlaceholder?: string;
+  subjectOptional?: boolean;
 }) {
   const subjectRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -59,7 +61,7 @@ export function TemplateFields({
 
   return (
     <>
-      <Field label="Subject">
+      <Field label={subjectOptional ? "Subject (optional)" : "Subject"}>
         <Input
           ref={subjectRef}
           value={content.subject}
@@ -253,11 +255,12 @@ export function AttachmentPicker({ content, onChange }: { content: StepContent; 
 }
 
 /** Sends the email to one address, filled in from a real lead: the first in `listId`, or in the sender's first lead file. */
-export function TestEmail({ content, account, listId, files = [] }: {
+export function TestEmail({ content, account, listId, files = [], subjectOptional = false }: {
   content: StepContent;
   account: Account | null;
   listId?: string;
   files?: Pick<FileProgress, "id" | "fileName">[];
+  subjectOptional?: boolean;
 }) {
   const [selectedFile, setSelectedFile] = useState("");
   const sampleId = listId ?? files.find((file) => file.id === selectedFile)?.id ?? files[0]?.id;
@@ -317,7 +320,7 @@ export function TestEmail({ content, account, listId, files = [] }: {
           className="w-64"
           aria-label="Test recipient"
         />
-        <Button onClick={send} busy={sending} disabled={!account || !recipient || !content.subject.trim() || !content.body.trim()}>
+        <Button onClick={send} busy={sending} disabled={!account || !recipient || (!subjectOptional && !content.subject.trim()) || !content.body.trim()}>
           Send test
         </Button>
       </div>

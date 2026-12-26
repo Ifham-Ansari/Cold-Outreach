@@ -145,7 +145,7 @@ export function SendPanel({
       ? "Choose a lead file at the top of the Campaigns page."
       : !range
         ? (rangeError ?? "Choose the rows to send to (From and To) in the lead table.")
-        : !draft.subject.trim() || !draft.body.trim()
+        : (initial && !draft.subject.trim()) || !draft.body.trim()
           ? `Write the ${label} on the sender’s page under Outreach Emails first.`
           : draft.attachmentChoice !== "none" && !draft.attachment
             ? `The saved ${label} needs its ${draft.attachmentChoice} picked again on the sender’s page, or its attachment set to “None”.`

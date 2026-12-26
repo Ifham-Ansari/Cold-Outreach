@@ -1,4 +1,4 @@
-import { renderTemplate, textToHtml } from './template.js';
+import { renderSubject, renderTemplate, textToHtml } from './template.js';
 
 const contact = { businessName: 'Acme Bakery', location: 'Lahore', email: 'hi@acme.com' };
 
@@ -18,6 +18,17 @@ describe('renderTemplate', () => {
     expect(renderTemplate('Hi {{business_name|there}} {{unknown}}', { ...contact, businessName: ' ' })).toBe(
       'Hi there {{unknown}}',
     );
+  });
+});
+
+describe('renderSubject', () => {
+  it('omits empty or whitespace-only subjects', () => {
+    expect(renderSubject('', contact)).toBeUndefined();
+    expect(renderSubject('  \n ', contact)).toBeUndefined();
+  });
+
+  it('renders and trims a provided subject', () => {
+    expect(renderSubject('  Hi {{business_name}}  ', contact)).toBe('Hi Acme Bakery');
   });
 });
 

@@ -34,7 +34,7 @@ import {
   stepOfEmail,
   wasEmailed,
 } from './sequence.js';
-import { renderTemplate, type TemplateContact, textToHtml } from './template.js';
+import { renderSubject, renderTemplate, type TemplateContact, textToHtml } from './template.js';
 
 /**
  * `scheduled` and `paused` are only used by bulk sends from the Bulk Send page.
@@ -214,6 +214,11 @@ export class CampaignsService {
   }
 
   async start(dto: CreateCampaignDto): Promise<Campaign> {
+    const email = dto.email ?? 'initial';
+    const step = stepOfEmail(email);
+    if (step === 'initial' && !dto.subject.trim()) {
+      throw new BadRequestException('Write a subject for the initial email.');
+    }
     const list = await this.contacts.get(dto.listId);
     if (!list.assignedSenderId) {
       throw new BadRequestException('Assign a sender account to this lead file before starting a campaign.');
@@ -225,8 +230,6 @@ export class CampaignsService {
     const attachment = dto.attachmentId ? await this.attachments.get(dto.attachmentId) : null;
     await this.assertIdle(account);
 
-    const email = dto.email ?? 'initial';
-    const step = stepOfEmail(email);
     let queue: QueueEntry[];
     if (step === 'initial') {
       const emailedElsewhere = dto.skipAlreadySent ? await this.contacts.emailedElsewhere(list) : undefined;
@@ -300,6 +303,9 @@ export class CampaignsService {
     const account = await this.accounts.get(dto.accountId);
     const email = dto.email ?? dto.step;
     if (stepOfEmail(email) !== dto.step) throw new BadRequestException(`${emailLabel(email)} is not sent as ${stepLabel(dto.step).toLowerCase()}.`);
+    if (dto.step === 'initial' && !dto.subject.trim()) {
+      throw new BadRequestException('Write a subject for the initial email.');
+    }
     const attachment = dto.attachmentId ? await this.attachments.get(dto.attachmentId) : null;
     await this.assertIdle(account);
 
@@ -618,7 +624,7 @@ export class CampaignsService {
     }
     const name = account.fromName || account.email;
     const label = emailLabel(key).replace(/^Initial/, 'initial').replace(/^Follow/, 'follow');
-    if (!email?.subject.trim() || !email.body.trim()) {
+    if (!email?.body.trim() || (stepOfEmail(key) === 'initial' && !email.subject.trim())) {
       throw new BadRequestException(`There is no saved ${label} for ${name} yet. Write it on the sender's page first.`);
     }
     if (email.attachmentChoice !== 'none' && !email.attachment) {
@@ -1048,10 +1054,11 @@ export class CampaignsService {
     attachment: AttachmentFile | null,
   ): SendMailOptions {
     const text = renderTemplate(body, contact);
+    const renderedSubject = renderSubject(subject, contact);
     return {
       from: account.fromName ? { name: account.fromName, address: account.email } : account.email,
       to: contact.email,
-      subject: renderTemplate(subject, contact).replace(/\s*\r?\n\s*/g, ' ').trim(),
+      ...(renderedSubject ? { subject: renderedSubject } : {}),
       text,
       html: textToHtml(text),
       attachments: attachment ? [attachment] : [],

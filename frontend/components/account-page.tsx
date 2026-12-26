@@ -378,10 +378,11 @@ function OutreachTab({
                   content={draft.steps[key]}
                   onChange={(patch) => updateStep(key, patch)}
                   columns={columns}
-                  subjectPlaceholder={step.step === "initial" ? "Quick idea for {{business_name}}" : "Following up, {{business_name}}"}
+                  subjectOptional={step.step !== "initial"}
+                  subjectPlaceholder={step.step === "initial" ? "Quick idea for {{business_name}}" : "Leave blank to send without a subject"}
                 />
                 <AttachmentPicker content={draft.steps[key]} onChange={(patch) => updateStep(key, patch)} />
-                <TestEmail content={draft.steps[key]} account={account} files={data.files} />
+                <TestEmail content={draft.steps[key]} account={account} files={data.files} subjectOptional={step.step !== "initial"} />
                 {reviewing === key && (
                   <ReviewPanel
                     account={account}
@@ -656,7 +657,7 @@ function ReviewPanel({
   }, [account.id, step]);
 
   const count = selected.size;
-  const blocker = !content.subject.trim()
+  const blocker = step === "initial" && !content.subject.trim()
     ? "Write a subject."
     : !content.body.trim()
       ? "Write the email body."
